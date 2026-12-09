@@ -350,3 +350,26 @@ class GeneratedDocument(SQLModel, table=True):
 
     run: InspectionRun = Relationship(back_populates="documents")
     carrier_case: Optional[CarrierCase] = Relationship(back_populates="documents")
+
+
+class RegistrySyncLog(SQLModel, table=True):
+    """Служебный журнал обновлений Реестра маршрутов (хэш файла, статистика и diff изменений)."""
+
+    __tablename__ = "registry_sync_logs"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    source_name: str
+    file_hash: str = Field(index=True)
+    status: str = Field(default="updated", index=True)
+
+    routes_total: int = Field(default=0)
+    routes_added: int = Field(default=0)
+    routes_updated: int = Field(default=0)
+    routes_owner_changed: int = Field(default=0)
+    routes_unassigned: int = Field(default=0)
+    carriers_added: int = Field(default=0)
+    carriers_updated: int = Field(default=0)
+
+    diff_json: str = Field(default="{}")
+    synced_at: datetime = Field(default_factory=utcnow, index=True)
+
