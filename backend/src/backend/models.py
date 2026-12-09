@@ -161,6 +161,13 @@ class Route(SQLModel, table=True):
     permit_valid_until: Optional[date] = Field(default=None)
     is_suspended: bool = Field(default=False)
     suspension_info: Optional[str] = Field(default=None)
+    stops_raw: Optional[str] = Field(default=None)
+    roads_raw: Optional[str] = Field(default=None)
+    length_km: Optional[float] = Field(default=None)
+    stops_hash: Optional[str] = Field(default=None, index=True)
+    geometry_json: Optional[str] = Field(default=None)
+    waypoints_json: Optional[str] = Field(default=None)
+    routed_distance_km: Optional[float] = Field(default=None)
     source_row: Optional[int] = Field(default=None)
 
     carrier: Optional[Carrier] = Relationship(back_populates="routes")

@@ -71,7 +71,10 @@ class ParsedRegistryRow:
     permit_valid_until: date | None
     is_suspended: bool
     suspension_info: str | None
-    source_row: int
+    stops_raw: str | None = None
+    roads_raw: str | None = None
+    length_km: float | None = None
+    source_row: int = 0
 
 
 @dataclass
@@ -470,6 +473,19 @@ def parse_registry_xlsx(
 
             permit_valid_text = _clean_text(row[20] if len(row) > 20 else None)
             suspension_info = _clean_text(row[22] if len(row) > 22 else None)
+            stops_raw_val = str(row[3]).strip() if len(row) > 3 and row[3] is not None else None
+            roads_raw_val = _clean_text(row[4] if len(row) > 4 else None)
+            length_raw = row[5] if len(row) > 5 else None
+            length_km_val: float | None = None
+            if isinstance(length_raw, (int, float)):
+                length_km_val = round(float(length_raw), 1)
+            elif length_raw is not None:
+                lm = re.search(r"(\d+(?:[.,]\d+)?)", str(length_raw))
+                if lm:
+                    try:
+                        length_km_val = round(float(lm.group(1).replace(",", ".")), 1)
+                    except ValueError:
+                        length_km_val = None
 
             rows.append(
                 ParsedRegistryRow(
@@ -492,6 +508,9 @@ def parse_registry_xlsx(
                     permit_valid_until=parse_permit_valid_until(permit_valid_text),
                     is_suspended=bool(suspension_info),
                     suspension_info=suspension_info,
+                    stops_raw=stops_raw_val,
+                    roads_raw=roads_raw_val,
+                    length_km=length_km_val,
                     source_row=row_idx,
                 )
             )
@@ -809,6 +828,9 @@ def _upsert_registry_to_db(
                 permit_valid_until=row.permit_valid_until,
                 is_suspended=row.is_suspended,
                 suspension_info=row.suspension_info,
+                stops_raw=row.stops_raw,
+                roads_raw=row.roads_raw,
+                length_km=row.length_km,
                 source_row=row.source_row,
             )
             session.add(route)
@@ -824,8 +846,15 @@ def _upsert_registry_to_db(
             route.permit_valid_until = row.permit_valid_until
             route.is_suspended = row.is_suspended
             route.suspension_info = row.suspension_info
+            route.stops_raw = row.stops_raw
+            route.roads_raw = row.roads_raw
+            route.length_km = row.length_km
             route.source_row = row.source_row
             session.add(route)
+        from .geo import ensure_route_geometry
+
+        ensure_route_geometry(route, allow_network=False, force=False)
+        session.add(route)
         routes_by_num[row.route_number_norm] = route
 
     return carriers_by_inn, routes_by_num, carriers_meta

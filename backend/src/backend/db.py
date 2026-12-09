@@ -32,10 +32,30 @@ engine = create_db_engine(echo=os.getenv("SQL_ECHO", "0") == "1")
 
 
 def create_db_and_tables(target_engine: Engine | None = None) -> None:
-    """Регистрирует все модели и создаёт отсутствующие таблицы в БД."""
+    """Регистрирует все модели и создаёт отсутствующие таблицы и колонки в БД."""
     from . import models as _models  # noqa: F401
 
-    SQLModel.metadata.create_all(target_engine or engine)
+    eng = target_engine or engine
+    SQLModel.metadata.create_all(eng)
+    # Лёгкая миграция новых колонок маршрута для уже существующей SQLite БД
+    if str(eng.url).startswith("sqlite"):
+        with eng.begin() as conn:
+            existing = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(routes);").fetchall()
+            }
+            for col_name, col_type in (
+                ("stops_raw", "TEXT"),
+                ("roads_raw", "TEXT"),
+                ("length_km", "REAL"),
+                ("stops_hash", "TEXT"),
+                ("geometry_json", "TEXT"),
+                ("waypoints_json", "TEXT"),
+                ("routed_distance_km", "REAL"),
+            ):
+                if col_name not in existing:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE routes ADD COLUMN {col_name} {col_type};"
+                    )
 
 
 def get_session() -> Iterator[Session]:

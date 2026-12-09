@@ -225,3 +225,6 @@ __marimo__/
 # Storage outputs
 storage/database/
 storage/files/
+
+# Frontend dependencies
+node_modules/

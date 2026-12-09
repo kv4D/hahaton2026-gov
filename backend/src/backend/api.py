@@ -19,6 +19,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session, select
 
 from .core.analytics import analyze_daily_krai_sheet, compare_runs, compute_run_analytics
+from .core.geo import build_map_payload, rebuild_all_route_geometries
 from .core.documents import (
     build_erknm_excerpt_text,
     build_run_export_zip,
@@ -57,6 +58,7 @@ from .models import (
     HitlStatus,
     InspectionRun,
     RiskLevel,
+    Route,
     RouteAssessment,
     parse_day_list,
     utcnow,
@@ -277,9 +279,14 @@ def _serialize_run(session: Session, run: InspectionRun) -> dict[str, Any]:
 
 
 def _find_demo_docs_dir() -> Path:
-    """Находит папку с эталонными файлами кейса для 1-клик демо Q2 2026."""
-    repo_root = Path(__file__).resolve().parents[3]
-    return repo_root / "docs" / "Министерство транспорта кейс2"
+    """Находит папку с эталонными файлами кейса для 1-клик демо Q2/Q3 2026 (локально и в Docker)."""
+    parents = Path(__file__).resolve().parents
+    for idx in (3, 2):
+        if idx < len(parents):
+            candidate = parents[idx] / "docs" / "Министерство транспорта кейс2"
+            if candidate.is_dir():
+                return candidate
+    return parents[min(3, len(parents) - 1)] / "docs" / "Министерство транспорта кейс2"
 
 
 def create_app(
@@ -349,6 +356,15 @@ def create_app(
             if source is not None:
                 with Session(target_engine) as session:
                     bootstrap_registry_if_empty(session, source)
+                    # Если БД была создана до добавления stops_raw / дорожной геометрии — разово дозаполним
+                    missing_geo = session.exec(
+                        select(Route.id).where(
+                            Route.is_unregulated == True,  # noqa: E712
+                            Route.geometry_json.is_(None),
+                        )
+                    ).first()
+                    if missing_geo is not None:
+                        sync_registry_from_file(session, source, force=True)
 
         bg_task: asyncio.Task[None] | None = None
         if sync_interval > 0:
@@ -387,6 +403,19 @@ def create_app(
     @app.get("/api/registry")
     def get_registry(session: Session = Depends(_get_session)) -> dict[str, Any]:
         return get_registry_snapshot(session)
+
+    @app.get("/api/registry/map")
+    def get_registry_map(session: Session = Depends(_get_session)) -> dict[str, Any]:
+        """Возвращает геометрию и актуальных перевозчиков всех маршрутов НР для интерактивной карты."""
+        return build_map_payload(session, run_id=None)
+
+    @app.post("/api/registry/rebuild-geometry")
+    def rebuild_registry_geometry(
+        force: bool = Query(default=False),
+        session: Session = Depends(_get_session),
+    ) -> dict[str, int]:
+        """Строит и верифицирует реальную дорожную геометрию (Nominatim + FOSSGIS OSRM) для маршрутов НР."""
+        return rebuild_all_route_geometries(session, allow_network=True, force=force)
 
     @app.post("/api/registry/upload")
     def upload_registry(
@@ -680,6 +709,12 @@ def create_app(
                 continue
 
             serialized = _serialize_case_card(session, case, include_routes=False)
+            route_nums = session.exec(
+                select(RouteAssessment.route_number_snapshot).where(
+                    RouteAssessment.carrier_case_id == case.id
+                )
+            ).all()
+            serialized["route_numbers"] = list(route_nums)
             if search_low:
                 haystack = " ".join(
                     filter(
@@ -689,6 +724,7 @@ def create_app(
                             serialized["carrier"]["full_name"],
                             serialized["carrier"]["inn"],
                             serialized["task_number"],
+                            *route_nums,
                         ],
                     )
                 ).lower()
@@ -701,6 +737,17 @@ def create_app(
             "total": len(items),
             "items": items,
         }
+
+    @app.get("/api/runs/{run_id}/map")
+    def get_run_map(
+        run_id: int,
+        session: Session = Depends(_get_session),
+    ) -> dict[str, Any]:
+        """Возвращает интерактивную карту прогона: маршруты, сгруппированные коридоры, остановки и нарушения."""
+        run = session.get(InspectionRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Прогон не найден.")
+        return build_map_payload(session, run_id=run_id)
 
     @app.get("/api/runs/{run_id}/analytics")
     def get_run_analytics(
@@ -1180,12 +1227,16 @@ def create_app(
             },
         )
 
-    # Раздача собранного фронтенда (если frontend/dist уже собран)
-    frontend_dist = repo_root / "frontend" / "dist"
-    if frontend_dist.is_dir():
-        app.mount(
-            "/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend"
-        )
+    # Раздача собранного фронтенда (локально или в Docker /app/frontend/dist)
+    api_parents = Path(__file__).resolve().parents
+    for p_idx in (3, 2):
+        if p_idx < len(api_parents):
+            candidate_dist = api_parents[p_idx] / "frontend" / "dist"
+            if candidate_dist.is_dir():
+                app.mount(
+                    "/", StaticFiles(directory=str(candidate_dist), html=True), name="frontend"
+                )
+                break
 
     return app
 

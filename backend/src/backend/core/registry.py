@@ -9,6 +9,7 @@ from typing import Any, Optional
 from sqlmodel import Session, select
 
 from ..models import Carrier, RegistrySyncLog, Route, utcnow
+from .geo import ensure_route_geometry
 from .parser import ParsedRegistryRow, build_carrier_full_name, parse_registry_xlsx
 
 
@@ -48,11 +49,14 @@ def resolve_default_registry_path() -> Optional[Path]:
             return candidate
 
     # Вычисляем корень репозитория относительно backend/src/backend/core/registry.py
-    repo_root = Path(__file__).resolve().parents[4]
+    core_parents = Path(__file__).resolve().parents
+    repo_root = core_parents[4] if len(core_parents) > 4 else core_parents[-1]
+    app_root = core_parents[3] if len(core_parents) > 3 else repo_root
     candidates = [
         Path(os.getenv("FILES_DIR", str(repo_root / "storage" / "files")))
         / "reestr_mezhmun_marshrut_24.xlsx",
         repo_root / "docs" / "Министерство транспорта кейс2" / "reestr_mezhmun_marshrut_24.xlsx",
+        app_root / "docs" / "Министерство транспорта кейс2" / "reestr_mezhmun_marshrut_24.xlsx",
     ]
     for path in candidates:
         if path.is_file():
@@ -238,7 +242,15 @@ def sync_registry_from_file(
                 permit_valid_until=row.permit_valid_until,
                 is_suspended=row.is_suspended,
                 suspension_info=row.suspension_info,
+                stops_raw=row.stops_raw,
+                roads_raw=row.roads_raw,
+                length_km=row.length_km,
                 source_row=row.source_row,
+            )
+            ensure_route_geometry(
+                route,
+                allow_network=os.getenv("GEO_ALLOW_NETWORK", "1") != "0",
+                force=False,
             )
             session.add(route)
             session.flush()
@@ -276,12 +288,21 @@ def sync_registry_from_file(
                 "permit_valid_until": row.permit_valid_until,
                 "is_suspended": row.is_suspended,
                 "suspension_info": row.suspension_info,
+                "stops_raw": row.stops_raw,
+                "roads_raw": row.roads_raw,
+                "length_km": row.length_km,
                 "source_row": row.source_row,
             }
             for field_name, new_val in route_updates.items():
                 if getattr(existing_route, field_name) != new_val:
                     setattr(existing_route, field_name, new_val)
                     changed = True
+            if ensure_route_geometry(
+                existing_route,
+                allow_network=os.getenv("GEO_ALLOW_NETWORK", "1") != "0",
+                force=False,
+            ):
+                changed = True
             if changed:
                 session.add(existing_route)
                 routes_updated += 1
@@ -375,6 +396,7 @@ def get_registry_snapshot(session: Session) -> dict[str, Any]:
             "permit_valid_until": r.permit_valid_until.isoformat() if r.permit_valid_until else None,
             "is_suspended": r.is_suspended,
             "suspension_info": r.suspension_info,
+            "length_km": r.length_km,
             "source_row": r.source_row,
         }
         routes_payload.append(item)

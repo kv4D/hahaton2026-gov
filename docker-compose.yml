@@ -11,3 +11,5 @@ services:
     volumes:
       - ./storage/database:/app/storage/db
       - ./storage/files:/app/storage/files
+      - ./docs:/app/docs:ro
+      - ./frontend/dist:/app/frontend/dist:ro
