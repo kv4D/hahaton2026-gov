@@ -1,0 +1,13 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: sqlite:////app/storage/db/app.db
+      FILES_DIR: /app/storage/files
+    volumes:
+      - ./storage/database:/app/storage/db
+      - ./storage/files:/app/storage/files

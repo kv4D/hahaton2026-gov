@@ -1,0 +1,26 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "withered", email = "sergeyzezyanov1@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "docxtpl>=0.20.2",
+    "fastapi>=0.166.0",
+    "openpyxl>=3.1.5",
+    "rapidfuzz>=3.14.7",
+    "scikit-learn>=1.9.1",
+    "sqlmodel>=0.0.50",
+    "typst>=0.15.2",
+    "uvicorn>=0.56.0",
+]
+
+[project.scripts]
+backend = "backend:main"
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13.0"]
+build-backend = "uv_build"
