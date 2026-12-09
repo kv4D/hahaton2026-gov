@@ -9,6 +9,7 @@ RUN python -m pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
+COPY fonts ./fonts
 
 RUN uv sync --locked --no-dev
 
