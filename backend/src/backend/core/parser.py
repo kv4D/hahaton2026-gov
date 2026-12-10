@@ -1068,19 +1068,31 @@ def ingest_inspection_run(
     session.add(run)
     session.flush()
 
+    from .documents import _default_inspection_window, _workdays_between
+
+    default_approval, def_start, def_end = _default_inspection_window(
+        last_month.report_year,
+        last_month.report_month,
+    )
+    default_workdays = _workdays_between(def_start, def_end)
+
     next_seq = parsed_journal.next_seq if parsed_journal else 1
     cases_created = 0
     assessments_created = 0
 
     # Создаём дела в стабильном алфавитном порядке по имени перевозчика
     sorted_inns = sorted(grouped.keys(), key=lambda i: carriers_by_inn[i].name.lower())
-    for inn in sorted_inns:
+    total_carriers = max(1, len(sorted_inns))
+    for idx, inn in enumerate(sorted_inns):
         carrier = carriers_by_inn[inn]
+        day_idx = min(len(default_workdays) - 1, (idx * len(default_workdays)) // total_carriers)
         case = CarrierCase(
             run_id=run.id,
             carrier_id=carrier.id,
             journal_seq=next_seq,
             task_number=f"{next_seq:03d}НР",
+            approval_date=default_approval,
+            inspection_date=default_workdays[day_idx],
         )
         next_seq += 1
         session.add(case)

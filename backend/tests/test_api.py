@@ -401,6 +401,37 @@ class ApiEndToEndTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(sum_bytes.startswith(b"PK"))
 
+        # План сохраняется на прогоне -> GET /api/runs возвращает plan_case_ids,
+        # а journal.xlsx БЕЗ case_ids выгружает ровно 9 дел по плану без пустых дат и дублей
+        status, runs_after_plan = self.client.request("GET", "/api/runs")
+        self.assertEqual(status, 200)
+        run_info = next(r for r in runs_after_plan["items"] if r["id"] == run_id)
+        self.assertEqual(len(run_info.get("plan_case_ids", [])), 9)
+
+        status, _, journal_bytes = self.client.request_raw(
+            "GET", f"/api/runs/{run_id}/journal.xlsx"
+        )
+        self.assertEqual(status, 200)
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(journal_bytes))
+        ws = wb.active
+        appended_nums = [ws.cell(r, 3).value for r in range(13, 25) if ws.cell(r, 3).value]
+        self.assertEqual(len(appended_nums), 9, appended_nums)
+        self.assertEqual(appended_nums[0], "089НР")
+        self.assertEqual(appended_nums[-1], "097НР")
+        for r in range(13, 22):
+            self.assertIsNotNone(ws.cell(r, 2).value)
+            self.assertIsNotNone(ws.cell(r, 7).value)
+            self.assertGreaterEqual(ws.row_dimensions[r].height or 0, 63.0)
+        wb.close()
+
+        # В списке всех 20 дел прогона нет дублей номеров заданий
+        status, all_cases_after = self.client.request("GET", f"/api/runs/{run_id}/cases")
+        self.assertEqual(status, 200)
+        all_tnums = [c["task_number"] for c in all_cases_after["items"]]
+        self.assertEqual(len(all_tnums), len(set(all_tnums)), all_tnums)
+
         # Демо Q3 и сравнение Q2 -> Q3
         status, demo_q3 = self.client.request("POST", "/api/runs/demo-q3")
         self.assertEqual(status, 200, demo_q3)

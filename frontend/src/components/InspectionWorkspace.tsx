@@ -77,8 +77,13 @@ export function InspectionWorkspace({
   const [casesLoading, setCasesLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [onlyViolations, setOnlyViolations] = useState(false);
-  const [onlyPlan, setOnlyPlan] = useState(false);
+  const [onlyPlan, setOnlyPlan] = useState(() => Boolean(planCaseIds && planCaseIds.length > 0));
   const [showUnmatched, setShowUnmatched] = useState(false);
+
+  // При переключении прогона или загрузке сохранённого Приложения № 1 автоматически включаем фильтр по плану
+  useEffect(() => {
+    setOnlyPlan(Boolean(planCaseIds && planCaseIds.length > 0));
+  }, [activeRun?.id, planCaseIds?.length]);
 
   // Если загрузился первый прогон (например, по демо-кнопке), переходим к результатам
   useEffect(() => {

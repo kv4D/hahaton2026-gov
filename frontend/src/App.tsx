@@ -226,7 +226,13 @@ export function App() {
               runs={runs}
               activeRun={activeRun}
               registry={registry}
-              planCaseIds={activeRun ? planCaseIdsByRun[activeRun.id] : undefined}
+              planCaseIds={
+                activeRun
+                  ? activeRun.plan_case_ids && activeRun.plan_case_ids.length > 0
+                    ? activeRun.plan_case_ids
+                    : planCaseIdsByRun[activeRun.id]
+                  : undefined
+              }
               demoBusy={demoBusy}
               onSelectRun={(id) => {
                 setActiveRunId(id);
