@@ -298,6 +298,40 @@ class ApiEndToEndTestCase(unittest.TestCase):
         self.assertEqual(tariff_res["analysis"]["shortfall_days"], 2)
         self.assertEqual(tariff_res["case"]["violation_d_count"], 1)
 
+        # Проверка загрузки PDF-уведомления об изменении тарифа (через pypdf)
+        from backend.core.documents import _compile_typst
+
+        pdf_notice_bytes = _compile_typst(
+            '#set text(font: "Times New Roman", size: 12pt, lang: "ru")\n'
+            "Вх. № 83-2048 от 05.05.2026.\n\n"
+            "Уведомление об изменении тарифов на регулярные перевозки по маршруту № 580/1 "
+            "с 18.05.2026 в соответствии с Приказом от 20.03.2025 № 83-9н."
+        )
+        pdf_body, pdf_ctype = _encode_multipart(
+            fields=[("apply_to_case", "false")],
+            files=[("file", "tariff_notice.pdf", pdf_notice_bytes, "application/pdf")],
+        )
+        status, pdf_tariff_res = self.client.request(
+            "POST",
+            f"/api/cases/{kunitsin['id']}/tariff-letter",
+            body=pdf_body,
+            headers={"content-type": pdf_ctype},
+        )
+        self.assertEqual(status, 200, pdf_tariff_res)
+        self.assertTrue(pdf_tariff_res["analysis"]["violation_d"])
+        self.assertEqual(pdf_tariff_res["analysis"]["shortfall_days"], 2)
+        self.assertIn("580/1", pdf_tariff_res["analysis"]["route_numbers"])
+
+        # Проверка защиты от выдачи Предостережения для перевозчика без нарушений (HTTP 409)
+        nikitin_clean = next(c for c in all_cases["items"] if c["carrier"]["inn"] == "246300046600")
+        for path in (
+            f"/api/cases/{nikitin_clean['id']}/preview/warning_pdf",
+            f"/api/cases/{nikitin_clean['id']}/download/warning_docx",
+            f"/api/cases/{nikitin_clean['id']}/download/warning_pdf",
+        ):
+            w_status, _ = self.client.request("GET", path)
+            self.assertEqual(w_status, 409, path)
+
         # Проверка аналитики прогона (включая дневной лист Край!)
         status, analytics = self.client.request("GET", f"/api/runs/{run_id}/analytics")
         self.assertEqual(status, 200, analytics)

@@ -519,6 +519,170 @@ class DocumentsGeneratorTestCase(unittest.TestCase):
                 mt_p6,
             )
 
+    def test_warning_docx_and_pdf_match_official_form_and_grammar(self) -> None:
+        from backend.core import documents as docs_mod
+
+        w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        with Session(self.engine) as session:
+            # 1. Коваль: пп. «б» (2 маршрута: 567/1, 618) + пп. «в» (1 маршрут: 618)
+            koval = self._get_case_by_inn(session, "240100226524")
+            w_doc = Document(io.BytesIO(render_warning_docx(session, koval.id)))
+            w_paras = [p.text for p in w_doc.paragraphs]
+            w_text = "\n".join(w_paras)
+
+            # Баланс скобок в п. 3 (исправлена пропущенная закрывающая скобка)
+            self.assertIn("(далее – Закон края)).", w_text)
+            self.assertNotIn("(далее – Закон края).\t", w_text)
+            # Ед./мн. число маршрутов в п. 4
+            self.assertIn("по маршрутам регулярных перевозок № 567/1", w_text)
+            self.assertIn("по маршруту регулярных перевозок № 618", w_text)
+            self.assertNotIn("по маршрутам регулярных перевозок № 618", w_text)
+            # Нумерация 1) и 2) присутствует при 2 видах нарушений
+            self.assertIn("1) Организовать выполнение рейсов", w_text)
+            self.assertIn("2) На транспортных средствах", w_text)
+            # Подсказки вынесены в отдельные абзацы, а заполняемые строки имеют правую табуляцию
+            for p_idx in (5, 7):
+                p_el = w_doc.paragraphs[p_idx]._p
+                right_tabs = [
+                    t for t in p_el.findall(f".//{w_ns}tabs/{w_ns}tab")
+                    if t.attrib.get(f"{w_ns}val") == "right"
+                ]
+                self.assertTrue(right_tabs, f"Warning P[{p_idx}] missing right tab stop")
+                self.assertTrue(w_doc.paragraphs[p_idx].text.endswith("\t"))
+            hint_paras = [t for t in w_paras if t.startswith("(приводится описание") or t.startswith("(указываются меры")]
+            self.assertEqual(len(hint_paras), 2, hint_paras)
+            # Таблица подписей T2 заполнена из run.approver_* и run.inspector_*
+            t2_text = "\n".join(c.text for row in w_doc.tables[2].rows for c in row.cells)
+            self.assertIn("Черных Артем Владимирович", t2_text)
+            self.assertIn("Романчук Денис Петрович", t2_text)
+
+            # PDF-превью Предостережения: герб по центру, без ОКПО/QR, официальный п. 2, рамка ЕРКНМ
+            w_typst = docs_mod._build_warning_typst_source(session, koval.id)
+            self.assertIn("#align(center)", w_typst)
+            self.assertNotIn("ОКПО", w_typst)
+            self.assertNotIn("QR-кода", w_typst)
+            self.assertIn("Отметка о размещении (дата и учетный номер)", w_typst)
+            self.assertIn("2\\. При осуществлении #underline[регионального государственного контроля", w_typst)
+            self.assertIn("(далее – Закон края)).", w_typst)
+            self.assertIn("по маршруту регулярных перевозок № 618", w_typst)
+            self.assertIn("Черных Артем Владимирович", w_typst)
+            self.assertIn("Романчук Денис Петрович", w_typst)
+            w_pdf = render_warning_pdf(session, koval.id)
+            self.assertTrue(w_pdf.startswith(b"%PDF-"))
+
+            # 2. Минтранском: 1 нарушение (пп. «б») по 1 маршруту (557/1) — без «1)» и в ед. ч.
+            mintrans = self._get_case_by_inn(session, "2455030482")
+            mt_doc = Document(io.BytesIO(render_warning_docx(session, mintrans.id)))
+            mt_text = "\n".join(p.text for p in mt_doc.paragraphs)
+            self.assertIn("по маршруту регулярных перевозок № 557/1", mt_text)
+            self.assertNotIn("по маршрутам регулярных перевозок № 557/1", mt_text)
+            self.assertNotIn("1) Организовать выполнение рейсов", mt_text)
+            self.assertNotIn("(далее – Закон края)", mt_text)
+            self.assertIn("Закона Красноярского края от 16.03.2017 № 3-502", mt_text)
+
+            # 3. Ежемесячный прогон (только пп. «в» на 1 маршруте): полное название Закона № 3-502 в п. 3 и ед. ч.
+            monthly = ingest_inspection_run(
+                session=session,
+                registry_path=None,
+                ktu_paths=[KTU_DIR / "за месяц (Июль).xlsm"],
+                journal_path=JOURNAL_FILE,
+                ktu_letters=[],
+                is_quarterly=False,
+            )
+            single_v_case = session.exec(
+                select(CarrierCase).where(
+                    CarrierCase.run_id == monthly.run.id,
+                    CarrierCase.violation_v_count == 1,
+                )
+            ).first()
+            assert single_v_case is not None
+            km_doc = Document(io.BytesIO(render_warning_docx(session, single_v_case.id)))
+            km_text = "\n".join(p.text for p in km_doc.paragraphs)
+            self.assertIn("Закона Красноярского края от 16.03.2017 № 3-502", km_text)
+            self.assertIn("по маршруту регулярных перевозок № ", km_text)
+            self.assertNotIn("по маршрутам регулярных перевозок", km_text)
+            self.assertNotIn("(далее – Закон края)", km_text)
+
+    def test_monthly_act_excerpt_pdf_and_xlsx_have_no_fake_month_columns(self) -> None:
+        from backend.core import documents as docs_mod
+
+        with Session(self.engine) as session:
+            # 1-месячный прогон (Июль 2026)
+            monthly = ingest_inspection_run(
+                session=session,
+                registry_path=None,
+                ktu_paths=[KTU_DIR / "за месяц (Июль).xlsm"],
+                journal_path=JOURNAL_FILE,
+                ktu_letters=[],
+                is_quarterly=False,
+            )
+            atp_carrier = session.exec(select(Carrier).where(Carrier.inn == "2464156080")).one()
+            atp_m = session.exec(
+                select(CarrierCase).where(
+                    CarrierCase.run_id == monthly.run.id,
+                    CarrierCase.carrier_id == atp_carrier.id,
+                )
+            ).one()
+
+            src_1m = docs_mod._build_act_excerpt_typst_source(session, atp_m.id)
+            self.assertIn("Июль (невып./план)", src_1m)
+            self.assertNotIn("[*М2*]", src_1m)
+            self.assertNotIn("[*М3*]", src_1m)
+            self.assertNotIn("[0/0]", src_1m)
+            self.assertNotIn("[*Срыв %*]", src_1m)
+            pdf_1m = render_act_excerpt_pdf(session, atp_m.id)
+            self.assertTrue(pdf_1m.startswith(b"%PDF-"))
+
+            xlsx_1m = render_act_excerpt_xlsx(session, atp_m.id)
+            wb1 = openpyxl.load_workbook(io.BytesIO(xlsx_1m), data_only=False)
+            self.assertEqual(wb1.sheetnames, ["Выдержка КТУ", "Ежемесячный свод"])
+            ws1_s2 = wb1["Ежемесячный свод"]
+            headers_1m = [ws1_s2.cell(4, c).value for c in range(1, ws1_s2.max_column + 1)]
+            self.assertEqual(
+                headers_1m,
+                [
+                    "№ маршрута",
+                    "Наименование маршрута",
+                    "План (Июль 2026)",
+                    "Срывы (Июль 2026)",
+                    "Дни без ГЛОНАСС (Июль 2026)",
+                    "Вывод (пп. «в» / пп. «д»)",
+                ],
+            )
+            wb1.close()
+
+            # 2-месячный прогон (Апрель–Май 2026)
+            two_m = ingest_inspection_run(
+                session=session,
+                registry_path=None,
+                ktu_paths=[KTU_APRIL, KTU_MAY],
+                journal_path=JOURNAL_FILE,
+                ktu_letters=[],
+                is_quarterly=False,
+            )
+            atp_2m = session.exec(
+                select(CarrierCase).where(
+                    CarrierCase.run_id == two_m.run.id,
+                    CarrierCase.carrier_id == atp_carrier.id,
+                )
+            ).one()
+            src_2m = docs_mod._build_act_excerpt_typst_source(session, atp_2m.id)
+            self.assertIn("[*Апрель*]", src_2m)
+            self.assertIn("[*Май*]", src_2m)
+            self.assertNotIn("[*М3*]", src_2m)
+            self.assertNotIn("[*Срыв %*]", src_2m)
+            self.assertTrue(render_act_excerpt_pdf(session, atp_2m.id).startswith(b"%PDF-"))
+
+            xlsx_2m = render_act_excerpt_xlsx(session, atp_2m.id)
+            wb2 = openpyxl.load_workbook(io.BytesIO(xlsx_2m), data_only=False)
+            self.assertEqual(wb2.sheetnames, ["Выдержка КТУ", "Свод за период"])
+            ws2_s2 = wb2["Свод за период"]
+            headers_2m = [ws2_s2.cell(4, c).value for c in range(1, ws2_s2.max_column + 1)]
+            self.assertNotIn("План (Месяц 3)", headers_2m)
+            self.assertNotIn("Доля срывов, %", headers_2m)
+            self.assertIn("План (Май 2026)", headers_2m)
+            wb2.close()
+
 
 if __name__ == "__main__":
     unittest.main()
