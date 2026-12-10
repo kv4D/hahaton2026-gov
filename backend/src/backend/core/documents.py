@@ -44,6 +44,21 @@ MONTH_PREPOSITIONAL_RU: dict[int, str] = {
     12: "декабре",
 }
 
+MONTH_NOMINATIVE_RU: dict[int, str] = {
+    1: "январь",
+    2: "февраль",
+    3: "март",
+    4: "апрель",
+    5: "май",
+    6: "июнь",
+    7: "июль",
+    8: "август",
+    9: "сентябрь",
+    10: "октябрь",
+    11: "ноябрь",
+    12: "декабрь",
+}
+
 MONTH_GENITIVE_RU: dict[int, str] = {
     1: "января",
     2: "февраля",
@@ -111,13 +126,227 @@ def _fmt_pct_ru(val: float | None) -> str:
     return f"{val:.1f}%".replace(".", ",")
 
 
-def _carrier_display_name(carrier: Carrier) -> str:
-    """Возвращает официальное полное наименование контролируемого лица."""
+def _workdays_between(start_date: date, end_date: date) -> list[date]:
+    """Возвращает список всех рабочих дней (Пн–Пт) в диапазоне [start_date, end_date]."""
+    workdays: list[date] = []
+    cur = start_date
+    while cur <= end_date:
+        if cur.weekday() < 5:
+            workdays.append(cur)
+        cur += timedelta(days=1)
+    return workdays
+
+
+def _default_inspection_window(report_year: int, report_month: int) -> tuple[date, date, date]:
+    """Вычисляет дефолтное рабочее окно наблюдения (approval_date, start_date, end_date) на следующий месяц после отчётного."""
+    next_year = report_year + (1 if report_month == 12 else 0)
+    next_month = 1 if report_month == 12 else report_month + 1
+    start = date(next_year, next_month, 15)
+    while start.weekday() >= 5:
+        start += timedelta(days=1)
+    end = start
+    workdays_count = 1
+    while workdays_count < 10:
+        end += timedelta(days=1)
+        if end.weekday() < 5:
+            workdays_count += 1
+    return start, start, end
+
+
+def _resolve_run_plan_meta(run: InspectionRun) -> dict[str, Any]:
+    """Извлекает сохранённые метаданные Приложения № 1 (перечень контролируемых лиц и требований) из прогона."""
+    try:
+        source_files = json.loads(run.source_files_json or "{}")
+    except ValueError:
+        return {}
+    plan = source_files.get("plan")
+    return plan if isinstance(plan, dict) else {}
+
+
+def _resolve_run_plan_case_ids(run: InspectionRun) -> list[int] | None:
+    """Возвращает сохранённый список case_ids из Приложения № 1, если план применялся к прогону."""
+    plan = _resolve_run_plan_meta(run)
+    raw_ids = plan.get("matched_case_ids")
+    if isinstance(raw_ids, list) and raw_ids:
+        return [int(x) for x in raw_ids if isinstance(x, int) or str(x).isdigit()]
+    return None
+
+
+LEGAL_FORM_EXPANSIONS: tuple[tuple[str, str], ...] = (
+    ("МУТП", "Муниципальное унитарное транспортное предприятие"),
+    ("МУП", "Муниципальное унитарное предприятие"),
+    ("ГУП", "Государственное унитарное предприятие"),
+    ("ООО", "Общество с ограниченной ответственностью"),
+    ("ОАО", "Открытое акционерное общество"),
+    ("ЗАО", "Закрытое акционерное общество"),
+    ("ПАО", "Публичное акционерное общество"),
+    ("АО", "Акционерное общество"),
+)
+
+_STREET_KEYWORDS = (
+    "улица ",
+    "проспект ",
+    "переулок ",
+    "шоссе ",
+    "бульвар ",
+    "площадь ",
+    "проезд ",
+    "тракт ",
+    "микрорайон ",
+)
+
+
+def _to_russian_guillemets(text: str) -> str:
+    """Заменяет парные прямые кавычки "..." на русские кавычки-ёлочки «...»."""
+    return re.sub(r'"([^"]+)"', r"«\1»", text)
+
+
+def _format_official_address(address: str | None, *, is_ip: bool = False) -> str:
+    """Разворачивает сокращения в адресе для официальных бланков (край, район, город, улица, здание/дом, строение)."""
+    if not address or not address.strip():
+        return ""
+
+    # 1. Очищаем переносы/пробелы и делим на адресные компоненты по запятым
+    cleaned = re.sub(r"\s+", " ", address.replace("\xa0", " ")).strip()
+    raw_parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    if not raw_parts:
+        return ""
+
+    # 2. Разворачиваем стандартные сокращения в каждом компоненте
+    expanded_parts: list[str] = []
+    for part in raw_parts:
+        # Исправляем слипшиеся сокращения вроде 'ул.Спандаряна' -> 'ул. Спандаряна'
+        p = re.sub(
+            r"(?<!\w)(пгт|гп|рп|пос|ул|пр-кт|пр-т|пр|пер|мкр|б-р|зд|стр|корп|кв|оф|пом|г|с|п|д|ш|к)\.(?=[А-Яа-яЁёA-Za-z0-9])",
+            r"\1. ",
+            part,
+            flags=re.IGNORECASE,
+        )
+        p = re.sub(r"\s+", " ", p).strip()
+
+        # В порядке от более длинных/специфичных сокращений к коротким
+        p = re.sub(r"(?<!\w)пгт\.?\s+", "поселок городского типа ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)гп\.?\s+", "городской поселок ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)рп\.?\s+", "рабочий поселок ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)пос\.?\s+", "поселок ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)п\.\s+", "поселок ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)г\.\s+", "город ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)с\.\s+", "село ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)ул\.?\s+", "улица ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)(?:пр-кт|пр-т)\.?(\s+)", r"проспект\1", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)пр\.\s+", "проспект ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)пер\.?\s+", "переулок ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)мкр\.?\s+", "микрорайон ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)б-р\.?\s+", "бульвар ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)ш\.\s+", "шоссе ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)р-(?:он|н)(?!\w)", "район", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)зд\.?\s+", "здание ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)стр\.?\s+", "строение ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)корп\.?\s+", "корпус ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)к\.\s+(?=\d)", "корпус ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)д\.\s+(?=\d)", "дом ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)д\.\s+(?=[А-ЯЁA-Z])", "деревня ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)кв\.?\s+", "квартира ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)оф\.?\s+", "офис ", p, flags=re.IGNORECASE)
+        p = re.sub(r"(?<!\w)пом\.?\s+", "помещение ", p, flags=re.IGNORECASE)
+        p = re.sub(r"\s+", " ", p).strip()
+        expanded_parts.append(p)
+
+    # 3. Если после улицы указан голый номер дома/здания ('90', '60А', '6') — подставляем 'здание' / 'дом'
+    has_apartment = any("квартира " in p.lower() for p in expanded_parts)
+    seen_street = False
+    seen_building = False
+    for idx, p in enumerate(expanded_parts):
+        low = p.lower()
+        if any(low.startswith(sk) for sk in _STREET_KEYWORDS):
+            seen_street = True
+            continue
+        if any(low.startswith(bk) for bk in ("дом ", "здание ", "строение ", "корпус ")):
+            seen_building = True
+            continue
+        if (
+            seen_street
+            and not seen_building
+            and re.fullmatch(r"\d+[А-Яа-яA-Za-z]?(?:[/-]\d+[А-Яа-яA-Za-z]?)?", p)
+            and not re.fullmatch(r"\d{6}", p)
+        ):
+            prefix = "дом" if (is_ip or has_apartment) else "здание"
+            expanded_parts[idx] = f"{prefix} {p}"
+            seen_building = True
+
+    # 4. Если не указан регион, но индекс 66xxxx или город Красноярск — добавляем «Красноярский край»
+    joined_low = " ".join(expanded_parts).lower()
+    has_region = any(
+        kw in joined_low for kw in ("край", "область", "республика", "автономный округ")
+    )
+    if not has_region:
+        has_krasnoyarsk_postal = bool(re.fullmatch(r"66\d{4}", expanded_parts[0]))
+        if has_krasnoyarsk_postal or "красноярск" in joined_low:
+            insert_at = 1 if re.fullmatch(r"\d{6}", expanded_parts[0]) else 0
+            expanded_parts.insert(insert_at, "Красноярский край")
+
+    return ", ".join(expanded_parts)
+
+
+def _carrier_display_name(
+    carrier: Carrier,
+    *,
+    expand_ip: bool = False,
+    expand_legal_form: bool = False,
+) -> str:
+    """Возвращает официальное наименование контролируемого лица.
+
+    При expand_legal_form=True (для бланков Задания и Предостережения) разворачивает
+    все сокращения ОПФ (ИП, АО, ООО, ОАО, ЗАО, ПАО, МУТП, МУП, ГУП) в полную форму
+    и нормализует кавычки в «ёлочки».
+    """
     if carrier.full_name:
-        return carrier.full_name
-    if carrier.carrier_type == CarrierType.IP and carrier.director:
-        return f"Индивидуальный предприниматель {carrier.director}"
-    return carrier.name
+        base = carrier.full_name.strip()
+    elif carrier.carrier_type == CarrierType.IP and carrier.director:
+        base = f"Индивидуальный предприниматель {carrier.director.strip()}"
+    else:
+        base = carrier.name.strip()
+
+    # Исправляем известную опечатку из текста Приложения № 1 («предприяте» -> «предприятие»)
+    base = re.sub(
+        r"автотранспортное\s+предприяте\b",
+        "автотранспортное предприятие",
+        base,
+        flags=re.IGNORECASE,
+    )
+
+    should_expand_ip = expand_ip or expand_legal_form
+    if should_expand_ip and carrier.carrier_type == CarrierType.IP:
+        ip_short = re.match(r"^ИП\s+(.+)$", base, flags=re.IGNORECASE)
+        if ip_short:
+            rest = ip_short.group(1).strip()
+            # Если в коротком имени только инициалы, а есть полное ФИО в director — используем director
+            if carrier.director and "." in rest and len(carrier.director.split()) >= 2:
+                return f"Индивидуальный предприниматель {carrier.director.strip()}"
+            return f"Индивидуальный предприниматель {rest}"
+
+    if expand_legal_form:
+        base = _to_russian_guillemets(base)
+        for abbr, full_form in LEGAL_FORM_EXPANSIONS:
+            m = re.match(rf"^{abbr}(?=\s|[«\"])(.*)$", base, flags=re.IGNORECASE)
+            if m:
+                rest = m.group(1).strip()
+                return f"{full_form} {rest}".strip()
+
+    return base
+
+
+def _format_official_carrier_clause(carrier: Carrier) -> str:
+    """Формирует полную строку п. 1 Задания / Предостережения без сокращений ОПФ и адреса."""
+    name = _carrier_display_name(carrier, expand_legal_form=True)
+    result = f"{name}, ИНН: {carrier.inn}"
+    addr = _format_official_address(
+        carrier.address,
+        is_ip=(carrier.carrier_type == CarrierType.IP),
+    )
+    if addr:
+        result += f", {addr}"
+    return result
 
 
 def _format_routes_inline(assessments: list[RouteAssessment]) -> str:
@@ -131,22 +360,115 @@ def _format_routes_inline(assessments: list[RouteAssessment]) -> str:
     return ", ".join(items)
 
 
-def _format_ktu_letters_clause(run: InspectionRun) -> str:
+def _format_objects_clause(assessments: list[RouteAssessment]) -> str:
+    """Формирует формулировку п. 4 Задания с согласованием единственного/множественного числа маршрутов."""
+    if len(assessments) == 1:
+        route_phrase = "по межмуниципальному маршруту регулярных перевозок"
+    else:
+        route_phrase = "по межмуниципальным маршрутам регулярных перевозок"
+    return (
+        "деятельность по перевозке пассажиров и багажа автомобильным транспортом "
+        f"{route_phrase} {_format_routes_inline(assessments)}"
+    )
+
+
+def _build_task_requirements(
+    run: InspectionRun,
+    case: CarrierCase,
+    assessments: list[RouteAssessment],
+) -> tuple[list[str], bool, bool]:
+    """Собирает точный перечень обязательных требований п. 3 Задания (единый для DOCX и PDF).
+
+    Возвращает (список_пунктов, include_b, include_d).
+    """
+    plan = _resolve_run_plan_meta(run)
+    include_b = bool(run.is_quarterly) and bool(plan.get("check_quarterly", True))
+    include_v = bool(plan.get("check_glonass", True))
+    include_d = (
+        bool(plan.get("check_tariffs", False))
+        or any(a.violation_d for a in assessments)
+        or bool(case.tariff_violation_json)
+    )
+
+    # На случай если в плане ничего не распозналось — всегда проверяем хотя бы пп. «в»
+    if not (include_b or include_v or include_d):
+        include_v = True
+
+    full_law = (
+        "Закона Красноярского края от 16.03.2017 № 3-502 "
+        "«Об организации транспортного обслуживания населения в Красноярском крае» (далее – Закон края)"
+    )
+    short_law = "Закона края"
+
+    raw_items: list[tuple[str, str]] = []
+    if include_b:
+        raw_items.append(
+            (
+                "б",
+                "соблюдать максимально допустимое соотношение между количеством рейсов, не выполненных "
+                "в течение одного квартала, и количеством рейсов, предусмотренных для выполнения в течение "
+                "данного квартала установленным расписанием, составляющее 10 процентов (в случае, если контроль "
+                "за соблюдением расписания осуществляется с использованием региональной информационной системы "
+                "навигации) (пп. «б» п. 1 ст. 12.3 {law})",
+            )
+        )
+    if include_v:
+        raw_items.append(
+            (
+                "в",
+                "передавать информацию о месте нахождения транспортных средств, используемых для регулярных "
+                "перевозок (о географической широте и долготе местоположения транспортного средства, его путевом "
+                "угле и скорости движения, времени и дате фиксации местоположения транспортного средства), "
+                "в региональную информационную систему навигации, при ее отсутствии - в краевое государственное "
+                "казенное учреждение «Краевое транспортное управление» (пп. «в» п. 1 ст. 12.3 {law})",
+            )
+        )
+    if include_d:
+        raw_items.append(
+            (
+                "д",
+                "представлять информацию об изменении тарифов на регулярные перевозки не позднее чем за "
+                "пятнадцать календарных дней до дня начала применения измененных тарифов в уполномоченный орган, "
+                "уполномоченный орган местного самоуправления и владельцам автовокзалов или автостанций "
+                "в случае нахождения остановочного пункта на их территории по форме, установленной "
+                "уполномоченным органом (пп. «д» п. 1 ст. 12.3 {law})",
+            )
+        )
+
+    formatted: list[str] = []
+    total = len(raw_items)
+    for idx, (_, template) in enumerate(raw_items, start=1):
+        law_ref = full_law if idx == 1 else short_law
+        ending = "." if idx == total else ";"
+        formatted.append(f"{idx}) {template.format(law=law_ref)}{ending}")
+
+    return formatted, include_b, include_d
+
+
+def _format_ktu_letters_clause(
+    run: InspectionRun,
+    *,
+    include_b: bool | None = None,
+    include_tariffs: bool = False,
+) -> str:
     """Формирует формулировку п. 7 Задания с реквизитами писем КГКУ «КТУ»."""
     letters: list[dict[str, str]] = json.loads(run.ktu_letters_json or "[]")
     month_labels: list[str] = json.loads(run.month_labels_json or "[]")
-    last_month_label = (
-        month_labels[-1].lower()
-        if month_labels
-        else f"{MONTH_PREPOSITIONAL_RU.get(run.report_month, '')} {run.report_year} года"
-    )
+    if month_labels:
+        last_month_label = month_labels[-1].strip().lower()
+        if not last_month_label.endswith("года"):
+            last_month_label = f"{last_month_label} года"
+    else:
+        last_month_label = f"{MONTH_NOMINATIVE_RU.get(run.report_month, '')} {run.report_year} года"
+
+    eff_include_b = run.is_quarterly if include_b is None else include_b
 
     if letters:
         main_letter = letters[-1]
         other_letters = letters[:-1]
         main_ref = f"от {main_letter.get('date', '___')} № {main_letter.get('number', '___')}"
         extra = ""
-        if other_letters:
+        if other_letters and eff_include_b:
             extra_refs = ", ".join(
                 f"от {item.get('date', '___')} № {item.get('number', '___')}"
                 for item in other_letters
@@ -156,17 +478,21 @@ def _format_ktu_letters_clause(run: InspectionRun) -> str:
                 f"(необходимые для оценки соблюдения обязательного требования, указанного в пп. 1 п. 3 задания)"
             )
     else:
-        main_ref = "за отчётный период"
+        main_ref = "от «\u00a0\u00a0\u00a0\u00a0» \u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0 20\u00a0\u00a0\u00a0 г. № \u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0"
         extra = ""
 
-    return (
+    base = (
         f"сведения, поступившие от КГКУ «Краевое транспортное управление» {main_ref} "
         f"о юридических лицах, индивидуальных предпринимателях, уполномоченных участниках договора "
         f"простого товарищества, осуществляющих регулярные перевозки пассажиров и багажа по нерегулируемым "
-        f"тарифам по межмуниципальным маршрутам регулярных перевозок за {last_month_label}{extra}; "
-        f"информация о действующих на маршрутах регулярных перевозок тарифах и уведомления об изменении "
-        f"тарифов, поступившие в министерство транспорта Красноярского края."
+        f"тарифам по межмуниципальным маршрутам регулярных перевозок за {last_month_label}{extra}"
     )
+    if include_tariffs:
+        return (
+            f"{base}; информация о действующих на маршрутах регулярных перевозок тарифах "
+            f"и уведомления об изменении тарифов, поступившие в министерство транспорта Красноярского края."
+        )
+    return f"{base}."
 
 
 def _load_case_bundle(
@@ -199,17 +525,11 @@ def schedule_run_cases(
     case_ids: list[int] | None = None,
     start_seq: int | None = None,
 ) -> list[CarrierCase]:
-    """Распределяет даты проведения наблюдения строго по рабочим дням (Пн–Пт) и нумерует задания (089НР+)."""
+    """Распределяет даты проведения наблюдения строго по рабочим дням (Пн–Пт) и нумерует задания без коллизий (089НР+)."""
     if end_date < start_date:
         raise ValueError("Конечная дата периода не может быть раньше начальной.")
 
-    workdays: list[date] = []
-    cur = start_date
-    while cur <= end_date:
-        if cur.weekday() < 5:  # Пн..Пт (исключаем Сб=5, Вс=6)
-            workdays.append(cur)
-        cur += timedelta(days=1)
-
+    workdays = _workdays_between(start_date, end_date)
     if not workdays:
         raise ValueError("В выбранном диапазоне нет рабочих дней (Пн–Пт).")
 
@@ -218,22 +538,35 @@ def schedule_run_cases(
         .where(CarrierCase.run_id == run_id)
         .order_by(CarrierCase.journal_seq, CarrierCase.id)
     )
-    cases = session.exec(stmt).all()
-    if case_ids is not None:
-        allowed = set(case_ids)
-        cases = [c for c in cases if c.id in allowed]
+    all_cases = list(session.exec(stmt).all())
+    if not all_cases:
+        return []
 
-    if not cases:
+    if case_ids is not None:
+        by_id = {c.id: c for c in all_cases if c.id is not None}
+        # Сохраняем явный порядок переданных case_ids (например, порядок Приложения № 1)
+        seen_ids: set[int] = set()
+        selected_cases: list[CarrierCase] = []
+        for cid in case_ids:
+            if cid in by_id and cid not in seen_ids:
+                selected_cases.append(by_id[cid])
+                seen_ids.add(cid)
+        remaining_cases = [c for c in all_cases if c.id not in seen_ids]
+    else:
+        selected_cases = all_cases
+        remaining_cases = []
+
+    if not selected_cases:
         return []
 
     seq_cursor = start_seq
     if seq_cursor is None:
-        existing_seqs = [c.journal_seq for c in cases if c.journal_seq is not None]
+        existing_seqs = [c.journal_seq for c in all_cases if c.journal_seq is not None]
         seq_cursor = min(existing_seqs) if existing_seqs else 1
 
-    total = len(cases)
+    total = len(selected_cases)
     num_days = len(workdays)
-    for idx, case in enumerate(cases):
+    for idx, case in enumerate(selected_cases):
         day_index = min(num_days - 1, (idx * num_days) // total)
         case.approval_date = approval_date
         case.inspection_date = workdays[day_index]
@@ -241,10 +574,22 @@ def schedule_run_cases(
         case.task_number = f"{seq_cursor + idx:03d}НР"
         session.add(case)
 
+    # Перенумеровываем оставшиеся дела прогона сразу следом, чтобы исключить дубликаты номеров (например, 096НР)
+    next_seq = seq_cursor + total
+    for rem_case in remaining_cases:
+        rem_case.journal_seq = next_seq
+        rem_case.task_number = f"{next_seq:03d}НР"
+        if rem_case.approval_date is None:
+            rem_case.approval_date = approval_date
+        if rem_case.inspection_date is None:
+            rem_case.inspection_date = workdays[-1]
+        next_seq += 1
+        session.add(rem_case)
+
     session.commit()
-    for case in cases:
+    for case in selected_cases:
         session.refresh(case)
-    return cases
+    return selected_cases
 
 
 def build_erknm_excerpt_text(
@@ -481,13 +826,40 @@ def _set_paragraph_runs(
         r.underline = is_underline
 
 
+W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+TASK_RIGHT_TAB_POS_DXA = 9498
+
+
+def _add_right_underline_tab(paragraph: Paragraph, pos_dxa: int = TASK_RIGHT_TAB_POS_DXA) -> None:
+    """Добавляет правую позицию табуляции на правом поле страницы, чтобы подчёркнутый \\t тянул линию ровно до края."""
+    p_el = paragraph._p
+    pPr = p_el.find(f"{W_NS}pPr")
+    if pPr is None:
+        pPr = OxmlElement("w:pPr")
+        p_el.insert(0, pPr)
+    tabs = pPr.find(f"{W_NS}tabs")
+    if tabs is None:
+        tabs = OxmlElement("w:tabs")
+        pPr.append(tabs)
+    for existing in list(tabs):
+        if existing.attrib.get(f"{W_NS}val") == "right":
+            tabs.remove(existing)
+    tab = OxmlElement("w:tab")
+    tab.set(f"{W_NS}val", "right")
+    tab.set(f"{W_NS}pos", str(pos_dxa))
+    tabs.append(tab)
+
+
 def _insert_paragraph_after(
     ref_paragraph: Paragraph,
     segments: list[tuple[str, float, bool, bool]],
+    *,
+    style_source: Paragraph | None = None,
 ) -> Paragraph:
-    """Вставляет новый абзац сразу после ref_paragraph, клонируя его <w:pPr>."""
+    """Вставляет новый абзац сразу после ref_paragraph, клонируя <w:pPr> из style_source (или ref_paragraph)."""
     new_p = OxmlElement("w:p")
-    ref_pPr = ref_paragraph._p.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}pPr")
+    src_p = style_source if style_source is not None else ref_paragraph
+    ref_pPr = src_p._p.find(f"{W_NS}pPr")
     if ref_pPr is not None:
         new_p.append(copy.deepcopy(ref_pPr))
     ref_paragraph._p.addnext(new_p)
@@ -507,24 +879,28 @@ def render_task_docx(session: Session, case_id: int) -> bytes:
     """Генерирует Задание (.docx) 1-в-1 на основе официального бланка Минтранса (с гербом, полями и подчёркиваниями)."""
     run, case, carrier, assessments = _load_case_bundle(session, case_id)
 
-    carrier_str = f"{_carrier_display_name(carrier)}, ИНН: {carrier.inn}"
-    if carrier.ogrn:
-        carrier_str += f", ОГРН(ИП): {carrier.ogrn}"
-    if carrier.address:
-        carrier_str += f", {carrier.address}"
+    carrier_str = _format_official_carrier_clause(carrier)
+
+    req_items, include_b, include_d = _build_task_requirements(run, case, assessments)
+    objects_clause = _format_objects_clause(assessments)
+    ktu_clause = _format_ktu_letters_clause(
+        run,
+        include_b=include_b,
+        include_tariffs=include_d,
+    )
 
     if TASK_TEMPLATE_PATH.is_file():
         doc = Document(TASK_TEMPLATE_PATH)
         paras = doc.paragraphs
 
         # P[00]: Задание № ___
-        task_num_str = f"  {case.task_number}  " if case.task_number else "        "
+        task_num_str = f"  {case.task_number}  " if case.task_number else "\t       "
         _set_paragraph_runs(
             paras[0],
             [("Задание № ", 14.0, False, False), (task_num_str, 14.0, False, True)],
         )
 
-        # P[01]: от «__» ______ 20__ г.
+        # P[01]: от «__» ______ 20__ г. + перенос строки (\n) для отступа перед «на проведение» как в оригинале
         if case.approval_date:
             _set_paragraph_runs(
                 paras[1],
@@ -535,7 +911,7 @@ def render_task_docx(session: Session, case_id: int) -> bytes:
                     (MONTH_GENITIVE_RU[case.approval_date.month], 12.0, False, True),
                     (" ", 12.0, False, False),
                     (f"{case.approval_date.year}", 12.0, False, True),
-                    (" г.", 12.0, False, False),
+                    (" г.\n", 12.0, False, False),
                 ],
             )
         else:
@@ -543,135 +919,168 @@ def render_task_docx(session: Session, case_id: int) -> bytes:
                 paras[1],
                 [
                     ("от «", 12.0, False, False),
-                    ("    ", 12.0, False, True),
-                    ("» ", 12.0, False, False),
-                    ("              ", 12.0, False, True),
+                    ("\t", 12.0, False, True),
+                    ("»", 12.0, False, False),
+                    ("\t\t", 12.0, False, True),
                     (" 20", 12.0, False, False),
-                    ("   ", 12.0, False, True),
-                    (" г.", 12.0, False, False),
+                    ("\t", 12.0, False, True),
+                    (" \n", 12.0, False, False),
                 ],
             )
 
-        # P[06]: 1. Контролируемое лицо
+        # P[02] и P[04]: точный текст и непрерывное подчёркивание до правого края через правую табуляцию
+        _add_right_underline_tab(paras[2])
+        _set_paragraph_runs(
+            paras[2],
+            [
+                ("на проведение ", 12.0, False, False),
+                ("наблюдения за соблюдением обязательных требований (статья 74)\t", 12.0, False, True),
+            ],
+        )
+        _add_right_underline_tab(paras[4])
+        _set_paragraph_runs(
+            paras[4],
+            [
+                ("при осуществлении ", 12.0, False, False),
+                (
+                    "регионального государственного контроля (надзора) на автомобильном транспорте, "
+                    "городском наземном электрическом транспорте и в дорожном хозяйстве\t",
+                    12.0,
+                    False,
+                    True,
+                ),
+            ],
+        )
+
+        # P[06]: 1. Контролируемое лицо (формулировка официальной формы «осуществляется» + линия до правого края)
+        _add_right_underline_tab(paras[6])
         _set_paragraph_runs(
             paras[6],
             [
                 (
-                    "1. Контролируемое лицо, в отношении которого проведено контрольное "
+                    "1. Контролируемое лицо, в отношении которого осуществляется контрольное "
                     "(надзорное) мероприятие без взаимодействия: ",
                     12.0,
                     False,
                     False,
                 ),
-                (f"{carrier_str}   ", 12.0, False, True),
+                (f"{carrier_str}\t", 12.0, False, True),
             ],
         )
 
-        # P[08]: 2. Уполномочены
+        # P[08]: 2. Уполномочены (перенос перед «с контролируемым лицом» и линия до правого края как в оригинале)
+        _add_right_underline_tab(paras[8])
         _set_paragraph_runs(
             paras[8],
             [
                 (
-                    "2. На проведение контрольного (надзорного) мероприятия без взаимодействия "
+                    "2. На проведение контрольного (надзорного) мероприятия без взаимодействия\n"
                     "с контролируемым лицом уполномочены: ",
                     12.0,
                     False,
                     False,
                 ),
-                (f"{run.inspector_title} {run.inspector_name}   ", 12.0, False, True),
+                (f"{run.inspector_title} {run.inspector_name}\t", 12.0, False, True),
             ],
         )
 
-        # P[10..12]: 3. Обязательные требования (если не квартальный — убираем пп. «б» 10%)
-        if not run.is_quarterly:
-            _set_paragraph_runs(
-                paras[10],
-                [
-                    (
-                        "3. Контрольное (надзорное) мероприятие без взаимодействия с контролируемым "
-                        "лицом проводится в целях оценки соблюдения следующих обязательных требований: ",
-                        12.0,
-                        False,
-                        False,
-                    ),
-                    (
-                        "1) передавать информацию о месте нахождения транспортных средств, используемых "
-                        "для регулярных перевозок (о географической широте и долготе местоположения "
-                        "транспортного средства, его путевом угле и скорости движения, времени и дате "
-                        "фиксации местоположения транспортного средства), в региональную информационную "
-                        "систему навигации, при ее отсутствии - в краевое государственное казенное "
-                        "учреждение «Краевое транспортное управление» (пп. «в» п. 1 ст. 12.3 Закона "
-                        "Красноярского края от 16.03.2017 № 3-502 «Об организации транспортного "
-                        "обслуживания населения в Красноярском крае»).   ",
-                        12.0,
-                        False,
-                        True,
-                    ),
-                    (
-                        "(указываются обязательные требования, нормативные правовые акты и их "
-                        "структурные единицы, которыми установлены обязательные требования)",
-                        10.0,
-                        False,
-                        False,
-                    ),
-                ],
+        # P[10..12]: 3. Обязательные требования (всегда пересобираем чисто, без лишней красной строки у п. 2..3 и подсказки)
+        p_hint_style_src = paras[9]
+        p_req_anchor, p_req_extra1, p_req_extra2 = paras[10], paras[11], paras[12]
+        _add_right_underline_tab(p_req_anchor)
+        _set_paragraph_runs(
+            p_req_anchor,
+            [
+                (
+                    "3. Контрольное (надзорное) мероприятие без взаимодействия с контролируемым "
+                    "лицом проводится в целях оценки соблюдения следующих обязательных требований:\n",
+                    12.0,
+                    False,
+                    False,
+                ),
+                (f"{req_items[0]}\t", 12.0, False, True),
+            ],
+        )
+        last_req_p = p_req_anchor
+        for extra_item in req_items[1:]:
+            last_req_p = _insert_paragraph_after(
+                last_req_p,
+                [(f"{extra_item}\t", 12.0, False, True)],
+                style_source=p_req_extra1,
             )
-            _remove_paragraph(paras[12])
-            _remove_paragraph(paras[11])
+            _add_right_underline_tab(last_req_p)
+        # Подсказка к п. 3 — отдельный абзац без красной строки (стиль P[09], 9pt)
+        _insert_paragraph_after(
+            last_req_p,
+            [
+                (
+                    "(указываются обязательные требования, нормативные правовые акты и их "
+                    "структурные единицы, которыми установлены обязательные требования)",
+                    9.0,
+                    False,
+                    False,
+                )
+            ],
+            style_source=p_hint_style_src,
+        )
+        _remove_paragraph(p_req_extra2)
+        _remove_paragraph(p_req_extra1)
 
-        # Перечитываем список абзацев после возможного удаления
+        # Перечитываем список абзацев после перестройки блока п. 3
         for p in doc.paragraphs:
             txt = p.text
             if txt.startswith("4. Объекты контроля:"):
+                _add_right_underline_tab(p)
                 _set_paragraph_runs(
                     p,
                     [
                         ("4. Объекты контроля: ", 12.0, False, False),
-                        (
-                            "деятельность по перевозке пассажиров и багажа автомобильным транспортом "
-                            "по межмуниципальным маршрутам регулярных перевозок "
-                            f"{_format_routes_inline(assessments)}   ",
-                            12.0,
-                            False,
-                            True,
-                        ),
+                        (f"{objects_clause}\t", 12.0, False, True),
                     ],
                 )
             elif txt.startswith("5. Место проведения"):
+                _add_right_underline_tab(p)
                 _set_paragraph_runs(
                     p,
                     [
                         (
-                            "5. Место проведения контрольного (надзорного) мероприятия без "
-                            "взаимодействия с контролируемым лицом: ",
+                            "5. Место проведения контрольного (надзорного) мероприятия без взаимодействия\n"
+                            "с контролируемым лицом: ",
                             12.0,
                             False,
                             False,
                         ),
-                        (f"{run.inspection_place}   ", 12.0, False, True),
+                        (f"{run.inspection_place}\t", 12.0, False, True),
                     ],
                 )
             elif txt.startswith("6. Срок проведения"):
+                _add_right_underline_tab(p)
                 _set_paragraph_runs(
                     p,
                     [
                         (
-                            "6. Срок проведения контрольного (надзорного) мероприятия без "
-                            "взаимодействия с контролируемым лицом: ",
+                            "6. Срок проведения контрольного (надзорного) мероприятия без взаимодействия\n"
+                            "с контролируемым лицом: ",
                             12.0,
                             False,
                             False,
                         ),
-                        (f"  {_fmt_date_ru(case.inspection_date)}  ", 12.0, False, True),
+                        (f" {_fmt_date_ru(case.inspection_date)}\t", 12.0, False, True),
                     ],
                 )
             elif txt.startswith("7. Иные сведения:"):
+                _add_right_underline_tab(p)
                 _set_paragraph_runs(
                     p,
                     [
                         ("7. Иные сведения: ", 12.0, False, False),
-                        (f"{_format_ktu_letters_clause(run)}   ", 12.0, False, True),
+                        (f"{ktu_clause}\t", 12.0, False, True),
                     ],
+                )
+            elif txt.strip().startswith("(указываются иные сведения") and not txt.strip().endswith("))"):
+                _set_paragraph_runs(
+                    p,
+                    [("(указываются иные сведения (при необходимости))", 9.0, False, False)],
                 )
 
         # Обновляем блок «Утверждаю» в нижней таблице TBL[1], если изменился утверждающий
@@ -693,49 +1102,36 @@ def render_task_docx(session: Session, case_id: int) -> bytes:
     doc = _setup_docx_base()
     doc.add_paragraph(f"Задание № {case.task_number or '______'}")
     doc.add_paragraph(f"1. Контролируемое лицо: {carrier_str}")
-    doc.add_paragraph(f"4. Объекты контроля: {_format_routes_inline(assessments)}")
-    doc.add_paragraph(f"7. Иные сведения: {_format_ktu_letters_clause(run)}")
+    doc.add_paragraph(f"4. Объекты контроля: {objects_clause}")
+    doc.add_paragraph(f"7. Иные сведения: {ktu_clause}")
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
 
 
 def _typst_mintrans_header() -> str:
-    """Формирует официальный бланк Министерства транспорта Красноярского края с гербом для Typst PDF."""
-    coat = '#image("coat_of_arms.jpg", width: 1.45cm)' if COAT_OF_ARMS_PATH.is_file() else ""
+    """Формирует официальный бланк Министерства транспорта Красноярского края с гербом по центру (как в Задание (форма).docx)."""
+    coat = '#image("coat_of_arms.jpg", width: 1.55cm)' if COAT_OF_ARMS_PATH.is_file() else ""
     return f"""
-#grid(
-  columns: (7.8cm, 1fr),
-  align: (center, left),
-  [
-    {coat}
-    #v(0.08cm)
-    #text(size: 10pt, weight: "bold")[МИНИСТЕРСТВО ТРАНСПОРТА\\ КРАСНОЯРСКОГО КРАЯ] \\
-    #v(0.08cm)
-    #text(size: 7.5pt)[
-      Мира пр-кт, д. 10, г. Красноярск, 660049 \\
-      Телефон: (391) 263-55-00, факс: (391) 263-55-15 \\
-      E-mail: info\\@mintrans24.ru \\
-      ОКПО 48155481, ОГРН 1082468036679 \\
-      ИНН/КПП 2466213301/246601001
-    ]
-  ],
-  []
-)
-#v(0.15cm)
-#line(length: 100%, stroke: 0.6pt)
+#align(center)[
+  {coat}
+  #v(0.08cm)
+  #text(size: 12pt, weight: "bold")[МИНИСТЕРСТВО ТРАНСПОРТА] \\
+  #text(size: 12pt, weight: "bold")[КРАСНОЯРСКОГО КРАЯ] \\
+  #v(0.06cm)
+  #text(size: 9.5pt)[
+    Мира пр-кт, д. 10, г. Красноярск, 660049, телефон: (391) 263-55-00, http://mintrans.krskstate.ru, \\
+    e-mail: info\\@mintrans24.ru
+  ]
+]
 """
 
 
-def render_task_pdf(session: Session, case_id: int) -> bytes:
-    """Компилирует PDF-превью Задания на проведение наблюдения 1-в-1 по официальному бланку Минтранса."""
+def _build_task_typst_source(session: Session, case_id: int) -> str:
+    """Собирает исходник Typst для PDF-превью Задания 1-в-1 по официальному бланку Минтранса."""
     run, case, carrier, assessments = _load_case_bundle(session, case_id)
 
-    carrier_str = f"{_carrier_display_name(carrier)}, ИНН: {carrier.inn}"
-    if carrier.ogrn:
-        carrier_str += f", ОГРН(ИП): {carrier.ogrn}"
-    if carrier.address:
-        carrier_str += f", {carrier.address}"
+    carrier_str = _format_official_carrier_clause(carrier)
 
     if case.approval_date:
         date_typst = (
@@ -744,93 +1140,115 @@ def render_task_pdf(session: Session, case_id: int) -> bytes:
             f"#underline[{case.approval_date.year}] г."
         )
     else:
-        date_typst = "от «#underline[    ]» #underline[              ] 20#underline[   ] г."
+        date_typst = "от «#underline[\u00a0\u00a0\u00a0\u00a0]» #underline[\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0] 20#underline[\u00a0\u00a0\u00a0] г."
 
-    req_items: list[str] = []
-    if run.is_quarterly:
-        req_items.append(
-            "1) соблюдать максимально допустимое соотношение между количеством рейсов, не выполненных "
-            "в течение одного квартала, и количеством рейсов, предусмотренных для выполнения в течение "
-            "данного квартала установленным расписанием, составляющее 10 процентов (в случае, если контроль "
-            "за соблюдением расписания осуществляется с использованием региональной информационной системы "
-            "навигации) (пп. «б» п. 1 ст. 12.3 Закона края от 16.03.2017 № 3-502 «Об организации транспортного "
-            "обслуживания населения в Красноярском крае» (далее – Закон края));"
-        )
-    idx_v = 2 if run.is_quarterly else 1
-    idx_d = 3 if run.is_quarterly else 2
-    req_items.append(
-        f"{idx_v}) передавать информацию о месте нахождения транспортных средств, используемых для регулярных "
-        f"перевозок (о географической широте и долготе местоположения транспортного средства, его путевом угле "
-        f"и скорости движения, времени и дате фиксации местоположения транспортного средства), в региональную "
-        f"информационную систему навигации, при ее отсутствии – в краевое государственное казенное учреждение "
-        f"«Краевое транспортное управление» (пп. «в» п. 1 ст. 12.3 Закона края);"
-    )
-    req_items.append(
-        f"{idx_d}) представлять информацию об изменении тарифов на регулярные перевозки в уполномоченный "
-        f"исполнительный орган края не позднее чем за пятнадцать календарных дней до дня начала применения "
-        f"измененных тарифов по установленной уполномоченным органом форме (пп. «д» п. 1 ст. 12.3 Закона края)."
-    )
+    if case.inspection_date:
+        insp_date_typst = f"#underline[ {_typst_escape(case.inspection_date.strftime('%d.%m.%Y'))} ]"
+    else:
+        insp_date_typst = "«#underline[\u00a0\u00a0\u00a0\u00a0]» #underline[\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0] 20#underline[\u00a0\u00a0\u00a0] г."
+
+    req_items, include_b, include_d = _build_task_requirements(run, case, assessments)
     req_typst = "\n\n".join(f"#underline[{_typst_escape(item)}]" for item in req_items)
+    objects_clause = _format_objects_clause(assessments)
+    ktu_clause = _format_ktu_letters_clause(
+        run,
+        include_b=include_b,
+        include_tariffs=include_d,
+    )
 
     header = _typst_mintrans_header()
-    src = f"""
-#set page(paper: "a4", margin: (top: 1.5cm, bottom: 1.5cm, left: 2.5cm, right: 1.5cm))
+    return f"""
+#set page(
+  paper: "a4",
+  margin: (top: 1.8cm, bottom: 2.0cm, left: 3.0cm, right: 1.5cm),
+  header: context {{
+    if counter(page).get().first() > 1 {{
+      align(center)[#text(size: 12pt)[#counter(page).display()]]
+    }}
+  }},
+  footer: align(left)[
+    #text(size: 9pt)[
+      {_typst_escape(run.inspector_name)} \\
+      263-55-73
+    ]
+  ],
+)
 #set text(font: "Times New Roman", size: 11.5pt, lang: "ru")
-#set par(justify: true, leading: 0.58em)
+#set par(justify: true, leading: 0.56em)
 
 {header}
 
-#v(0.25cm)
+#v(0.35cm)
 #align(center)[
-  #text(size: 12pt)[Задание № #underline[{_typst_escape(case.task_number or "          ")}]] \\
-  {date_typst} \\
-  #v(0.12cm)
-  #underline[на проведение наблюдения за соблюдением обязательных требований (статья 74)] \\
-  #text(size: 8.5pt)[(указывается наименование контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом (со ссылкой на статью Федерального закона от 31.07.2020 № 248-ФЗ «О государственном контроле (надзоре) и муниципальном контроле в Российской Федерации»))] \\
-  #v(0.12cm)
-  при осуществлении #underline[регионального государственного контроля (надзора) на автомобильном транспорте, городском наземном электрическом транспорте и в дорожном хозяйстве] \\
-  #text(size: 8.5pt)[(указывается наименование вида контроля)]
+  #text(size: 13pt)[Задание № #underline[\u00a0\u00a0{_typst_escape(case.task_number or "\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0")}\u00a0\u00a0]] \\
+  #v(0.08cm)
+  #text(size: 12pt)[{date_typst}]
 ]
 
 #v(0.25cm)
-1. Контролируемое лицо (при наличии): #underline[{_typst_escape(carrier_str)}] \\
-#align(center)[#text(size: 8.5pt)[(фамилия, имя, отчество (при наличии) гражданина, индивидуального предпринимателя или наименование организации, ИНН, ОГРН (ОГРНИП), адрес регистрации)]]
+на проведение #underline[наблюдения за соблюдением обязательных требований (статья 74)]
+#par(justify: true)[#text(size: 9pt)[(указывается вид контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом, статья Федерального закона от 31.07.2020 № 248-ФЗ «О государственном контроле (надзоре) и муниципальном контроле в Российской Федерации» в соответствии с которой проводится мероприятие)]]
 
-2. Уполномочены на проведение контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом: #underline[{_typst_escape(run.inspector_title)} {_typst_escape(run.inspector_name)}] \\
-#align(center)[#text(size: 8.5pt)[(фамилия, имя, отчество (при наличии), должность должностного лица (должностных лиц), уполномоченного (уполномоченных) на проведение контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом)]]
+#v(0.12cm)
+при осуществлении #underline[регионального государственного контроля (надзора) на автомобильном транспорте, городском наземном электрическом транспорте и в дорожном хозяйстве]
+#par(justify: true)[#text(size: 9pt)[(указывается наименование вида государственного контроля (надзора))]]
 
-3. Обязательные требования, подлежащие оценке в рамках контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом:
+#v(0.2cm)
+1\\. Контролируемое лицо, в отношении которого осуществляется контрольное (надзорное) мероприятие без взаимодействия: #underline[{_typst_escape(carrier_str)}]
+#par(justify: true)[#text(size: 9pt)[(указывается фамилия, имя, отчество (при наличии) гражданина, индивидуального предпринимателя, адрес регистрации по месту жительства (пребывания) гражданина, индивидуального предпринимателя или наименование организации, адрес организации (ее филиалов, представительств, обособленных структурных подразделений), их индивидуальные номера налогоплательщика)]]
+
+#v(0.12cm)
+2\\. На проведение контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом уполномочены: #underline[{_typst_escape(run.inspector_title)} {_typst_escape(run.inspector_name)}]
+#par(justify: true)[#text(size: 9pt)[(указывается должность, фамилия, имя, отчество (при наличии), уполномоченного на проведение контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом)]]
+
+#v(0.12cm)
+3\\. Контрольное (надзорное) мероприятие без взаимодействия с контролируемым лицом проводится в целях оценки соблюдения следующих обязательных требований:
 
 {req_typst}
 
-4. Объекты контроля: деятельность по перевозке пассажиров и багажа автомобильным транспортом по межмуниципальным маршрутам регулярных перевозок #underline[{_typst_escape(_format_routes_inline(assessments))}]
+#par(justify: true)[#text(size: 9pt)[(указываются обязательные требования, нормативные правовые акты и их структурные единицы, которыми установлены обязательные требования)]]
 
-5. Место проведения контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом: #underline[{_typst_escape(run.inspection_place)}]
+#v(0.12cm)
+4\\. Объекты контроля: #underline[{_typst_escape(objects_clause)}]
+#par(justify: true)[#text(size: 9pt)[(указываются деятельность, действия граждан и организаций, в рамках которых должны соблюдаться обязательные требования; результаты деятельности граждан и организаций, в том числе работы и услуги, к которым предъявляются обязательные требования)]]
 
-6. Срок проведения контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом: #underline[{_typst_escape(_fmt_date_ru(case.inspection_date))}]
+#v(0.12cm)
+5\\. Место проведения контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом: #underline[{_typst_escape(run.inspection_place)}]
+#par(justify: true)[#text(size: 9pt)[(указывается место проведения контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом)]]
 
-7. Иные сведения: #underline[{_typst_escape(_format_ktu_letters_clause(run))}]
+#v(0.12cm)
+6\\. Срок проведения контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом: {insp_date_typst}
+#par(justify: true)[#text(size: 9pt)[(указываются дата или период времени проведения контрольного (надзорного) мероприятия без взаимодействия с контролируемым лицом)]]
 
-#v(0.5cm)
+#v(0.12cm)
+7\\. Иные сведения: #underline[{_typst_escape(ktu_clause)}]
+#par(justify: true)[#text(size: 9pt)[(указываются иные сведения (при необходимости))]]
+
+#v(0.45cm)
 #table(
-  columns: (1fr, 4.2cm),
+  columns: (1fr, 4.4cm),
   stroke: none,
   inset: 2pt,
   [
     Утверждаю: \\
+    #v(0.15cm)
     #underline[{_typst_escape(run.approver_title)} {_typst_escape(run.approver_name)}] \\
-    #text(size: 8.5pt)[(должность, фамилия, имя, отчество (при наличии) руководителя, заместителя руководителя контрольного (надзорного) органа, утвердившего задание)]
+    #text(size: 9pt)[(должность, фамилия, имя, отчество (при наличии) лица, уполномоченного должностного лица министерства транспорта Красноярского края, утвердившего задание)]
   ],
   [
-    #v(0.95cm)
+    #v(1.05cm)
     #align(center)[
       #line(length: 100%, stroke: 0.5pt)
-      #text(size: 8.5pt)[(подпись)]
+      #text(size: 9pt)[(подпись)]
     ]
   ]
 )
 """
-    return _compile_typst(src)
+
+
+def render_task_pdf(session: Session, case_id: int) -> bytes:
+    """Компилирует PDF-превью Задания на проведение наблюдения 1-в-1 по официальному бланку Минтранса."""
+    return _compile_typst(_build_task_typst_source(session, case_id))
 
 
 def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
@@ -1117,6 +1535,32 @@ def render_act_excerpt_xlsx(session: Session, case_id: int) -> bytes:
     return buf.getvalue()
 
 
+def _select_cases_for_export(
+    session: Session,
+    run: InspectionRun,
+    case_ids: list[int] | None = None,
+) -> list[CarrierCase]:
+    """Возвращает дела прогона для экспорта: явные case_ids -> сохранённый план Приложения № 1 -> все дела."""
+    all_cases = list(
+        session.exec(
+            select(CarrierCase)
+            .where(CarrierCase.run_id == run.id)
+            .order_by(CarrierCase.journal_seq, CarrierCase.id)
+        ).all()
+    )
+    effective_ids = case_ids if case_ids is not None else _resolve_run_plan_case_ids(run)
+    if effective_ids:
+        by_id = {c.id: c for c in all_cases if c.id is not None}
+        ordered: list[CarrierCase] = []
+        seen: set[int] = set()
+        for cid in effective_ids:
+            if cid in by_id and cid not in seen:
+                ordered.append(by_id[cid])
+                seen.add(cid)
+        return ordered
+    return all_cases
+
+
 def render_run_summary_docx(
     session: Session,
     run_id: int,
@@ -1128,14 +1572,7 @@ def render_run_summary_docx(
     if run is None:
         raise ValueError(f"Прогон id={run_id} не найден.")
 
-    cases = session.exec(
-        select(CarrierCase)
-        .where(CarrierCase.run_id == run_id)
-        .order_by(CarrierCase.journal_seq, CarrierCase.id)
-    ).all()
-    if case_ids is not None:
-        allowed = set(case_ids)
-        cases = [c for c in cases if c.id in allowed]
+    cases = _select_cases_for_export(session, run, case_ids)
 
     quarter_ru = _quarter_label_ru(run)
     month_prep = f"{MONTH_PREPOSITIONAL_RU.get(run.report_month, '')} {run.report_year} года"
@@ -1236,9 +1673,7 @@ def render_warning_docx(session: Session, case_id: int) -> bytes:
     v_routes = [a for a in assessments if a.violation_v]
     d_routes = [a for a in assessments if a.violation_d]
 
-    carrier_str = f"{_carrier_display_name(carrier)}, ИНН: {carrier.inn}"
-    if carrier.address:
-        carrier_str += f", {carrier.address}"
+    carrier_str = _format_official_carrier_clause(carrier)
 
     # Собираем абзацы действий (п. 2), норм (п. 3) и мер (п. 4) строго в формулировках официального бланка
     action_paragraphs: list[str] = []
@@ -1480,9 +1915,7 @@ def render_warning_pdf(session: Session, case_id: int) -> bytes:
     run, case, carrier, assessments = _load_case_bundle(session, case_id)
     actions, measures, norms = _build_warning_sections(run, case, assessments)
 
-    carrier_str = f"{_carrier_display_name(carrier)}, ИНН: {carrier.inn}"
-    if carrier.address:
-        carrier_str += f", {carrier.address}"
+    carrier_str = _format_official_carrier_clause(carrier)
 
     w_date = case.warning_date or case.inspection_date
     if w_date:
@@ -1684,6 +2117,84 @@ def render_analytics_pdf(session: Session, run_id: int) -> bytes:
     return _compile_typst(src)
 
 
+DEFAULT_JOURNAL_COL_WIDTHS: tuple[float, ...] = (
+    6.5,
+    13.0,
+    9.0,
+    26.0,
+    51.3,
+    50.7,
+    18.0,
+    58.7,
+    34.3,
+    25.5,
+)
+
+
+def _count_wrapped_lines(text: str, max_chars: int) -> int:
+    """Оценивает количество визуальных строк при переносе по словам в ячейке Excel."""
+    if not text:
+        return 1
+    total_lines = 0
+    limit = max(6, max_chars)
+    for paragraph in text.splitlines():
+        para = paragraph.strip()
+        if not para:
+            total_lines += 1
+            continue
+        cur_len = 0
+        para_lines = 1
+        for word in para.split():
+            wlen = len(word)
+            if cur_len == 0:
+                if wlen <= limit:
+                    cur_len = wlen
+                else:
+                    # Длинное слово без пробелов переносится принудительно
+                    extra = (wlen - 1) // limit
+                    para_lines += extra
+                    cur_len = wlen - extra * limit
+            elif cur_len + 1 + wlen <= limit:
+                cur_len += 1 + wlen
+            else:
+                para_lines += 1
+                if wlen <= limit:
+                    cur_len = wlen
+                else:
+                    extra = (wlen - 1) // limit
+                    para_lines += extra
+                    cur_len = wlen - extra * limit
+        total_lines += para_lines
+    return max(1, total_lines)
+
+
+def _estimate_journal_row_height(ws: Any, values: list[Any], font_sizes: list[float]) -> float:
+    """Рассчитывает достаточную высоту строки Журнала (pt), чтобы текст ни в одной ячейке не обрезался."""
+    max_height = 63.0  # Минимальная высота из эталонного журнала (строки 086НР–088НР)
+    for idx, val in enumerate(values):
+        if val is None or isinstance(val, date):
+            continue
+        text = str(val)
+        if not text:
+            continue
+        col_letter = get_column_letter(idx + 1)
+        dim = ws.column_dimensions.get(col_letter)
+        col_w = (
+            float(dim.width)
+            if dim is not None and dim.width
+            else DEFAULT_JOURNAL_COL_WIDTHS[idx]
+        )
+        font_pt = font_sizes[idx] if idx < len(font_sizes) else 11.0
+        # Консервативная оценка ширины символов для пропорционального Times New Roman
+        chars_per_line = max(6, int(col_w * (10.5 / font_pt) * 0.84))
+        lines = _count_wrapped_lines(text, chars_per_line)
+        line_pt = font_pt * 1.42
+        needed = lines * line_pt + 12.0
+        if needed > max_height:
+            max_height = needed
+    return round(max_height, 1)
+
+
 def render_updated_journal_xlsx(
     session: Session,
     run_id: int,
@@ -1696,14 +2207,7 @@ def render_updated_journal_xlsx(
     if run is None:
         raise ValueError(f"Прогон id={run_id} не найден.")
 
-    cases = session.exec(
-        select(CarrierCase)
-        .where(CarrierCase.run_id == run_id)
-        .order_by(CarrierCase.journal_seq, CarrierCase.id)
-    ).all()
-    if case_ids is not None:
-        allowed = set(case_ids)
-        cases = [c for c in cases if c.id in allowed]
+    cases = _select_cases_for_export(session, run, case_ids)
 
     # Ищем исходный шаблон Журнала: явный путь -> путь из прогона -> новый файл
     source_path: Path | None = Path(template_journal_path) if template_journal_path else None
@@ -1714,19 +2218,37 @@ def render_updated_journal_xlsx(
             source_path = Path(jp)
 
     row_template_styles: list[Any] | None = None
+    template_font_sizes: list[float] = [12.0, 12.0, 12.0, 12.0, 12.0, 12.0, 12.0, 11.0, 11.0, 11.0]
+    existing_seqs: set[int] = set()
+
     if source_path is not None and source_path.is_file():
         wb = openpyxl.load_workbook(source_path)
         ws = wb.active
         if ws.max_row >= 4:
             row_template_styles = [copy.copy(ws.cell(4, c)._style) for c in range(1, 11)]
+            template_font_sizes = [
+                float(ws.cell(4, c).font.size or template_font_sizes[c - 1])
+                for c in range(1, 11)
+            ]
         # Находим первую строку начиная с 4-й, где колонка C (номер задания) пуста
         next_row = 4
         while next_row <= ws.max_row and ws.cell(next_row, 3).value is not None:
+            raw_seq = ws.cell(next_row, 1).value
+            if isinstance(raw_seq, (int, float)):
+                existing_seqs.add(int(raw_seq))
+            else:
+                m_seq = re.search(r"(\d+)", str(ws.cell(next_row, 3).value or ""))
+                if m_seq:
+                    existing_seqs.add(int(m_seq.group(1)))
             next_row += 1
     elif JOURNAL_TEMPLATE_PATH.is_file():
         wb = openpyxl.load_workbook(JOURNAL_TEMPLATE_PATH)
         ws = wb.active
         row_template_styles = [copy.copy(ws.cell(4, c)._style) for c in range(1, 11)]
+        template_font_sizes = [
+            float(ws.cell(4, c).font.size or template_font_sizes[c - 1])
+            for c in range(1, 11)
+        ]
         if ws.max_row >= 4:
             ws.delete_rows(4, ws.max_row - 3)
         next_row = 4
@@ -1750,12 +2272,20 @@ def render_updated_journal_xlsx(
             cell = ws.cell(3, col_idx, h)
             cell.font = Font(name="Times New Roman", size=10, bold=True)
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.column_dimensions[get_column_letter(col_idx)].width = DEFAULT_JOURNAL_COL_WIDTHS[col_idx - 1]
         next_row = 4
 
-    font_cell = Font(name="Times New Roman", size=10)
+    font_cell = Font(name="Times New Roman", size=11)
     wrap_align = Alignment(vertical="top", wrap_text=True)
+    # Резервное рабочее окно на случай незапланированных / исторических записей в БД без дат
+    fallback_approval, fb_start, fb_end = _default_inspection_window(run.report_year, run.report_month)
+    fallback_workdays = _workdays_between(fb_start, fb_end)
+    total_cases = max(1, len(cases))
 
-    for case in cases:
+    used_seqs: set[int] = set(existing_seqs)
+    wrap_cols = {4, 5, 6, 8, 9, 10}
+
+    for idx, case in enumerate(cases):
         carrier = session.get(Carrier, case.carrier_id)
         assert carrier is not None
         assessments = session.exec(
@@ -1784,14 +2314,31 @@ def render_updated_journal_xlsx(
         else:
             warning_text = "Проект сформирован"
 
+        # Исключаем дубликаты номеров заданий и пустые даты при выгрузке
+        seq_val = case.journal_seq
+        task_num_val = case.task_number
+        if seq_val is None or seq_val in used_seqs:
+            seq_val = (max(used_seqs) + 1) if used_seqs else 1
+            task_num_val = f"{seq_val:03d}НР"
+        elif not task_num_val:
+            task_num_val = f"{seq_val:03d}НР"
+        used_seqs.add(seq_val)
+
+        eff_approval_date = case.approval_date or fallback_approval
+        if case.inspection_date is not None:
+            eff_inspection_date = case.inspection_date
+        else:
+            day_idx = min(len(fallback_workdays) - 1, (idx * len(fallback_workdays)) // total_cases)
+            eff_inspection_date = fallback_workdays[day_idx]
+
         values = [
-            case.journal_seq,
-            case.approval_date,
-            case.task_number,
+            seq_val,
+            eff_approval_date,
+            task_num_val,
             "Наблюдение за соблюдением обязательных требований",
             f"{_carrier_display_name(carrier)}, ИНН: {carrier.inn}",
             objects_text,
-            case.inspection_date,
+            eff_inspection_date,
             result_text,
             act_text,
             warning_text,
@@ -1800,11 +2347,29 @@ def render_updated_journal_xlsx(
             cell = ws.cell(next_row, col_idx, val)
             if row_template_styles is not None:
                 cell._style = copy.copy(row_template_styles[col_idx - 1])
+                if col_idx in wrap_cols:
+                    orig_al = cell.alignment
+                    cell.alignment = Alignment(
+                        horizontal=orig_al.horizontal,
+                        vertical=orig_al.vertical or "top",
+                        wrap_text=True,
+                    )
             else:
                 cell.font = font_cell
-                cell.alignment = wrap_align
+                cell.alignment = Alignment(
+                    horizontal="center" if col_idx <= 7 else "left",
+                    vertical="top",
+                    wrap_text=col_idx in wrap_cols,
+                )
             if isinstance(val, date):
                 cell.number_format = "DD.MM.YYYY"
+
+        # Перезаписываем фиксированную высоту пустых строк шаблона (15.75pt) на расчётную
+        ws.row_dimensions[next_row].height = _estimate_journal_row_height(
+            ws,
+            values,
+            template_font_sizes,
+        )
         next_row += 1
 
     buf = io.BytesIO()
@@ -1820,24 +2385,21 @@ def build_run_export_zip(
     case_ids: list[int] | None = None,
 ) -> bytes:
     """Упаковывает полный пакет документов прогона в один .zip-архив."""
-    cases = session.exec(
-        select(CarrierCase)
-        .where(CarrierCase.run_id == run_id)
-        .order_by(CarrierCase.journal_seq, CarrierCase.id)
-    ).all()
-    if case_ids is not None:
-        allowed = set(case_ids)
-        cases = [c for c in cases if c.id in allowed]
+    run = session.get(InspectionRun, run_id)
+    if run is None:
+        raise ValueError(f"Прогон id={run_id} не найден.")
+    cases = _select_cases_for_export(session, run, case_ids)
+    eff_case_ids = [c.id for c in cases if c.id is not None]
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
             "00_Журнал_заданий.xlsx",
-            render_updated_journal_xlsx(session, run_id, case_ids=case_ids),
+            render_updated_journal_xlsx(session, run_id, case_ids=eff_case_ids),
         )
         zf.writestr(
             "00_Сводные_данные_о_нарушениях.docx",
-            render_run_summary_docx(session, run_id, case_ids=case_ids),
+            render_run_summary_docx(session, run_id, case_ids=eff_case_ids),
         )
         zf.writestr(
             "00_Управленческий_отчёт.pdf",

@@ -61,6 +61,7 @@ export interface InspectionRun {
   cases_needing_attention: number;
   unmatched_count: number;
   unmatched_rows: UnmatchedRow[];
+  plan_case_ids?: number[];
 }
 
 export interface SourceTraceKtuRow {

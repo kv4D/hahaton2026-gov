@@ -260,6 +260,12 @@ def _serialize_case_card(
 def _serialize_run(session: Session, run: InspectionRun) -> dict[str, Any]:
     cases = session.exec(select(CarrierCase).where(CarrierCase.run_id == run.id)).all()
     source_files = json.loads(run.source_files_json or "{}")
+    plan_meta = source_files.get("plan") if isinstance(source_files.get("plan"), dict) else None
+    plan_case_ids = (
+        plan_meta.get("matched_case_ids", [])
+        if plan_meta and isinstance(plan_meta.get("matched_case_ids"), list)
+        else []
+    )
     return {
         "id": run.id,
         "period_label": run.period_label,
@@ -275,6 +281,8 @@ def _serialize_run(session: Session, run: InspectionRun) -> dict[str, Any]:
         "cases_needing_attention": sum(1 for c in cases if c.needs_attention),
         "unmatched_count": len(source_files.get("unmatched_rows", [])),
         "unmatched_rows": source_files.get("unmatched_rows", []),
+        "plan_case_ids": plan_case_ids,
+        "plan": plan_meta,
     }
 
 
@@ -1015,9 +1023,34 @@ def create_app(
             if case_obj.id is not None:
                 matched_case_ids.append(case_obj.id)
             if update_carrier_names and entry.get("name"):
-                carrier_obj.full_name = entry["name"]
-                carrier_obj.updated_at = utcnow()
-                session.add(carrier_obj)
+                raw_plan_name = entry["name"].strip()
+                # Не затираем полное «Индивидуальный предприниматель ...» сокращением «ИП ...»
+                existing_full = (carrier_obj.full_name or "").strip()
+                if not (
+                    existing_full.lower().startswith("индивидуальный предприниматель ")
+                    and raw_plan_name.lower().startswith("ип ")
+                ):
+                    carrier_obj.full_name = raw_plan_name.replace(
+                        "автотранспортное предприяте",
+                        "автотранспортное предприятие",
+                    )
+                    carrier_obj.updated_at = utcnow()
+                    session.add(carrier_obj)
+
+        # Сохраняем метаданные применённого Приложения № 1 прямо на прогоне (переживает перезагрузку страницы)
+        source_files = json.loads(run.source_files_json or "{}")
+        source_files["plan"] = {
+            "source_file": plan.source_file,
+            "start_date": plan.start_date.isoformat() if plan.start_date else None,
+            "end_date": plan.end_date.isoformat() if plan.end_date else None,
+            "matched_case_ids": matched_case_ids,
+            "check_quarterly": plan.check_quarterly,
+            "check_glonass": plan.check_glonass,
+            "check_tariffs": plan.check_tariffs,
+        }
+        run.source_files_json = json.dumps(source_files, ensure_ascii=False)
+        run.updated_at = utcnow()
+        session.add(run)
         session.commit()
 
         scheduled_items: list[dict[str, Any]] = []

@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 
 from backend.core.analytics import compute_run_analytics
 from backend.core.documents import (
+    _typst_mintrans_header,
     build_run_export_zip,
     build_warning_text,
     render_act_excerpt_pdf,
@@ -247,6 +248,276 @@ class DocumentsGeneratorTestCase(unittest.TestCase):
                     any("Никитин" in n and "Предостережение" in n for n in names),
                     names,
                 )
+
+    def test_task_docx_matches_official_form_for_quarterly_and_monthly_runs(self) -> None:
+        with Session(self.engine) as session:
+            # Квартальный прогон (из setUp): проверяем Коваля (2 маршрута) и Минтранском (1 маршрут)
+            koval = self._get_case_by_inn(session, "240100226524")
+            mintrans = self._get_case_by_inn(session, "2455030482")
+
+            # Даже до явного вызова schedule_run_cases даты по умолчанию уже должны быть заполнены (Пн–Пт)
+            self.assertIsNotNone(koval.approval_date)
+            self.assertIsNotNone(koval.inspection_date)
+            assert koval.inspection_date is not None
+            self.assertLess(koval.inspection_date.weekday(), 5)
+
+            koval_doc = Document(io.BytesIO(render_task_docx(session, koval.id)))
+            koval_paras = [p.text for p in koval_doc.paragraphs]
+            koval_text = "\n".join(koval_paras)
+            # Официальное наименование ИП без ОГРН(ИП) в п. 1 и правильная формулировка «осуществляется»
+            self.assertIn("в отношении которого осуществляется контрольное", koval_text)
+            self.assertIn("Индивидуальный предприниматель Коваль Владимир Эдмундович, ИНН: 240100226524", koval_text)
+            self.assertNotIn("ОГРН(ИП)", koval_text)
+            # Без плана с тарифами — только пп. «б» и пп. «в», без пп. «д» и без лишних табов
+            self.assertIn("пп. «б»", koval_text)
+            self.assertIn("пп. «в»", koval_text)
+            self.assertNotIn("пп. «д»", koval_text)
+            self.assertNotIn("\t\t", koval_text)
+            # Подсказка к п. 3 — в отдельном абзаце, не склеена с текстом требования
+            hint_3_paras = [t for t in koval_paras if "указываются обязательные требования" in t]
+            self.assertEqual(len(hint_3_paras), 1)
+            self.assertTrue(hint_3_paras[0].strip().startswith("(указываются обязательные требования"))
+            # Множественное число для 2 маршрутов и слово «года» в п. 7
+            self.assertIn("по межмуниципальным маршрутам регулярных перевозок № 567/1", koval_text)
+            self.assertIn("за июнь 2026 года", koval_text)
+            self.assertIn("(указываются иные сведения (при необходимости))", koval_text)
+
+            # Проверка вёрстки 1-в-1 с оригиналом Word:
+            # 1) Вертикальный отступ после даты «от «__» ...» перед «на проведение»
+            self.assertTrue(
+                koval_doc.paragraphs[1].text.endswith("\n"),
+                f"Ожидался перенос строки в P[01] для отступа перед 'на проведение': {koval_doc.paragraphs[1].text!r}",
+            )
+            # 2) В п. 2 предлог «с» перенесён на новую строку вместе с «контролируемым лицом»
+            self.assertIn("без взаимодействия\nс контролируемым лицом уполномочены:", koval_doc.paragraphs[8].text)
+            # 3) Непрерывное подчёркивание до правого края через правую табуляцию (<w:tab w:val="right"/>)
+            w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            for p_idx in (2, 4, 6, 8):
+                p_el = koval_doc.paragraphs[p_idx]._p
+                right_tabs = [
+                    t for t in p_el.findall(f".//{w_ns}tabs/{w_ns}tab")
+                    if t.attrib.get(f"{w_ns}val") == "right"
+                ]
+                self.assertTrue(right_tabs, f"P[{p_idx}] missing right tab stop for continuous underline")
+                self.assertTrue(
+                    koval_doc.paragraphs[p_idx].text.endswith("\t"),
+                    f"P[{p_idx}] missing trailing underlined tab",
+                )
+            # 4) Второй пункт требований и подсказка к п. 3 НЕ имеют красной строки (firstLine)
+            for p in koval_doc.paragraphs:
+                if p.text.startswith("2) ") or p.text.startswith("(указываются обязательные требования"):
+                    ind = p._p.find(f"{w_ns}pPr/{w_ns}ind")
+                    self.assertTrue(
+                        ind is None or f"{w_ns}firstLine" not in ind.attrib,
+                        f"Лишний отступ firstLine у абзаца: {p.text[:60]!r}",
+                    )
+
+            # Единственное число для перевозчика с 1 маршрутом
+            mintrans_doc = Document(io.BytesIO(render_task_docx(session, mintrans.id)))
+            mintrans_text = "\n".join(p.text for p in mintrans_doc.paragraphs)
+            self.assertIn("по межмуниципальному маршруту регулярных перевозок № 557/1", mintrans_text)
+
+            # Ежемесячный прогон (1 файл Июль, без писем КТУ и без тарифов)
+            monthly = ingest_inspection_run(
+                session=session,
+                registry_path=None,
+                ktu_paths=[KTU_DIR / "за месяц (Июль).xlsm"],
+                journal_path=JOURNAL_FILE,
+                ktu_letters=[],
+                is_quarterly=False,
+            )
+            m_case = session.exec(
+                select(CarrierCase).where(CarrierCase.run_id == monthly.run.id)
+            ).first()
+            assert m_case is not None
+            self.assertIsNotNone(m_case.approval_date)
+            self.assertIsNotNone(m_case.inspection_date)
+
+            m_doc = Document(io.BytesIO(render_task_docx(session, m_case.id)))
+            m_paras = [p.text for p in m_doc.paragraphs]
+            m_text = "\n".join(m_paras)
+            self.assertNotIn("пп. «б»", m_text)
+            self.assertIn("пп. «в»", m_text)
+            self.assertNotIn("пп. «д»", m_text)
+            self.assertIn("Закона Красноярского края от 16.03.2017 № 3-502", m_text)
+            self.assertIn("за июль 2026 года", m_text)
+            self.assertNotIn("за отчётный период", m_text)
+            self.assertNotIn("уведомления об изменении тарифов", m_text)
+            m_hint_3 = [t for t in m_paras if "указываются обязательные требования" in t]
+            self.assertEqual(len(m_hint_3), 1)
+            self.assertTrue(m_hint_3[0].strip().startswith("(указываются обязательные требования"))
+
+    def test_task_pdf_centers_coat_of_arms_and_matches_official_form(self) -> None:
+        header_typst = _typst_mintrans_header()
+        # Герб и наименование министерства строго по центру, без левой сетки 7.8cm и лишних реквизитов
+        self.assertIn("#align(center)", header_typst)
+        self.assertNotIn("columns: (7.8cm", header_typst)
+        self.assertNotIn("ОКПО", header_typst)
+        self.assertIn("http://mintrans.krskstate.ru", header_typst)
+
+        with Session(self.engine) as session:
+            from backend.core import documents as docs_mod
+
+            koval = self._get_case_by_inn(session, "240100226524")
+            src = docs_mod._build_task_typst_source(session, koval.id)
+            self.assertIn("Контролируемое лицо, в отношении которого осуществляется контрольное", src)
+            self.assertNotIn("(при наличии):", src)
+            self.assertIn("2\\. На проведение контрольного (надзорного) мероприятия без взаимодействия", src)
+            self.assertIn("3\\. Контрольное (надзорное) мероприятие без взаимодействия с контролируемым лицом проводится в целях оценки соблюдения следующих обязательных требований:", src)
+            self.assertIn("указываются обязательные требования, нормативные правовые акты", src)
+            self.assertIn("указываются деятельность, действия граждан и организаций", src)
+            self.assertIn("указывается место проведения контрольного", src)
+            self.assertIn("указываются дата или период времени проведения", src)
+            self.assertIn("указываются иные сведения (при необходимости)", src)
+            self.assertIn("Романчук Денис Петрович", src)
+            self.assertNotIn("пп. «д»", src)
+            # Компиляция в валидный PDF
+            pdf_bytes = render_task_pdf(session, koval.id)
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+
+    def test_schedule_subset_keeps_unique_task_numbers_across_entire_run(self) -> None:
+        with Session(self.engine) as session:
+            koval = self._get_case_by_inn(session, "240100226524")
+            yurieva = self._get_case_by_inn(session, "241901869600")
+            mintrans = self._get_case_by_inn(session, "2455030482")
+
+            scheduled = schedule_run_cases(
+                session,
+                self.run_id,
+                approval_date=date(2026, 8, 4),
+                start_date=date(2026, 8, 4),
+                end_date=date(2026, 8, 13),
+                case_ids=[mintrans.id, koval.id, yurieva.id],
+                start_seq=89,
+            )
+            self.assertEqual([c.id for c in scheduled], [mintrans.id, koval.id, yurieva.id])
+            self.assertEqual([c.task_number for c in scheduled], ["089НР", "090НР", "091НР"])
+
+            all_cases = session.exec(
+                select(CarrierCase).where(CarrierCase.run_id == self.run_id)
+            ).all()
+            seqs = [c.journal_seq for c in all_cases]
+            task_nums = [c.task_number for c in all_cases]
+            self.assertEqual(len(seqs), len(set(seqs)), f"Дубликаты journal_seq: {seqs}")
+            self.assertEqual(len(task_nums), len(set(task_nums)), f"Дубликаты task_number: {task_nums}")
+
+    def test_updated_journal_sets_row_heights_wrap_text_and_fills_missing_dates(self) -> None:
+        with Session(self.engine) as session:
+            koval = self._get_case_by_inn(session, "240100226524")
+            nikitin = self._get_case_by_inn(session, "246300046600")
+            # Симулируем старую запись в БД с пустыми датами и коллизией номера
+            koval.approval_date = None
+            koval.inspection_date = None
+            nikitin.journal_seq = koval.journal_seq
+            nikitin.task_number = koval.task_number
+            session.add(koval)
+            session.add(nikitin)
+            session.commit()
+
+            journal_bytes = render_updated_journal_xlsx(
+                session,
+                self.run_id,
+                case_ids=[koval.id, nikitin.id],
+                template_journal_path=JOURNAL_FILE,
+            )
+            wb = openpyxl.load_workbook(io.BytesIO(journal_bytes))
+            ws = wb.active
+
+            # Строка 13 (Коваль с нарушениями) и строка 14 (Никитин без нарушений)
+            for row_idx in (13, 14):
+                # Высота строки НЕ должна оставаться 15.75pt из пустых строк шаблона
+                h = ws.row_dimensions[row_idx].height
+                self.assertIsNotNone(h)
+                assert h is not None
+                self.assertGreaterEqual(h, 63.0, f"Row {row_idx} height too small: {h}")
+                # Перенос текста включён для всех текстовых колонок, включая «Вид КНМ» (col 4) и col 10
+                for col_idx in (4, 5, 6, 8, 9, 10):
+                    self.assertTrue(
+                        ws.cell(row_idx, col_idx).alignment.wrap_text,
+                        f"Row {row_idx} col {col_idx} missing wrap_text",
+                    )
+                # Даты выдачи и срока проведения никогда не пустые
+                self.assertIsNotNone(ws.cell(row_idx, 2).value, f"Row {row_idx} missing approval_date")
+                self.assertIsNotNone(ws.cell(row_idx, 7).value, f"Row {row_idx} missing inspection_date")
+
+            # У Коваля многострочный текст нарушений -> строка существенно выше 63pt
+            assert ws.row_dimensions[13].height is not None
+            self.assertGreater(ws.row_dimensions[13].height, 120.0)
+            # Номера заданий в выгруженном журнале не дублируются
+            self.assertNotEqual(ws.cell(13, 3).value, ws.cell(14, 3).value)
+            wb.close()
+
+    def test_task_expands_legal_forms_and_official_address_without_abbreviations(self) -> None:
+        from backend.core import documents as docs_mod
+
+        # Проверка расшифровки адресов (край, район, город, посёлок, улица, здание/дом, строение, квартира)
+        self.assertEqual(
+            docs_mod._format_official_address("660121, г. Красноярск, ул. Парашютная, 90", is_ip=False),
+            "660121, Красноярский край, город Красноярск, улица Парашютная, здание 90",
+        )
+        self.assertEqual(
+            docs_mod._format_official_address("660020, г. Красноярск, ул.Спандаряна,6", is_ip=False),
+            "660020, Красноярский край, город Красноярск, улица Спандаряна, здание 6",
+        )
+        self.assertEqual(
+            docs_mod._format_official_address(
+                "662608, Красноярский край, г. Минусинск, ул. Штабная, 60А, стр. 3",
+                is_ip=False,
+            ),
+            "662608, Красноярский край, город Минусинск, улица Штабная, здание 60А, строение 3",
+        )
+        self.assertEqual(
+            docs_mod._format_official_address(
+                "663401, Красноярский край, Мотыгинский муниципальный округ, гп. Мотыгино, ул. Орджоникидзе, 44",
+                is_ip=False,
+            ),
+            "663401, Красноярский край, Мотыгинский муниципальный округ, городской поселок Мотыгино, улица Орджоникидзе, здание 44",
+        )
+        self.assertEqual(
+            docs_mod._format_official_address(
+                "663740, Красноярский край, Абанский р-н, п. Абан, ул. Пятницкого, д. 36, кв. 1",
+                is_ip=True,
+            ),
+            "663740, Красноярский край, Абанский район, поселок Абан, улица Пятницкого, дом 36, квартира 1",
+        )
+        self.assertEqual(
+            docs_mod._format_official_address(
+                "663020, Красноярский край, Емельяновский р-н, пгт Емельяново",
+                is_ip=True,
+            ),
+            "663020, Красноярский край, Емельяновский район, поселок городского типа Емельяново",
+        )
+
+        # Проверка реального Задания DOCX и PDF для юрлиц (АО и ООО)
+        with Session(self.engine) as session:
+            atp = self._get_case_by_inn(session, "2464156080")
+            mintrans = self._get_case_by_inn(session, "2455030482")
+
+            atp_doc = Document(io.BytesIO(render_task_docx(session, atp.id)))
+            atp_p6 = atp_doc.paragraphs[6].text
+            self.assertIn("Акционерное общество «", atp_p6)
+            self.assertNotIn("АО «", atp_p6)
+            self.assertNotIn('АО "', atp_p6)
+            self.assertIn(
+                "660121, Красноярский край, город Красноярск, улица Парашютная, здание 90",
+                atp_p6,
+            )
+
+            atp_typst = docs_mod._build_task_typst_source(session, atp.id)
+            self.assertIn("Акционерное общество «", atp_typst)
+            self.assertIn(
+                "660121, Красноярский край, город Красноярск, улица Парашютная, здание 90",
+                atp_typst,
+            )
+
+            mt_doc = Document(io.BytesIO(render_task_docx(session, mintrans.id)))
+            mt_p6 = mt_doc.paragraphs[6].text
+            self.assertIn("Общество с ограниченной ответственностью «", mt_p6)
+            self.assertNotIn("ООО ", mt_p6)
+            self.assertIn(
+                "662608, Красноярский край, город Минусинск, улица Штабная, здание 60А, строение 3",
+                mt_p6,
+            )
 
 
 if __name__ == "__main__":
