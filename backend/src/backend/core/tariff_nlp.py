@@ -147,7 +147,7 @@ def _build_legal_summary(analysis: TariffNotificationAnalysis) -> str:
         )
     if analysis.violation_d:
         return (
-            f'пп. "д", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 — '
+            f'пп. "д", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 – '
             f"уведомление об изменении тарифа на маршруте ({routes_str}) представлено "
             f"в министерство с нарушением срока на {analysis.shortfall_days} дн. "
             f"(подано {analysis.submission_date.strftime('%d.%m.%Y')} при вступлении в силу "
@@ -179,7 +179,7 @@ def analyze_tariff_notification_text(
     used_llm = False
     pii_masked_count = 0
 
-    # Если локальный парсер не нашёл обе даты и передан LLM-экстрактор — вызываем строго с маскированием ПДн
+    # Если локальный парсер не нашёл обе даты и передан LLM-экстрактор – вызываем строго с маскированием ПДн
     if (sub_date is None or eff_date is None) and llm_extractor is not None:
         llm_raw, mask_res = mask_and_call(text, llm_extractor, known_names=known_names)
         used_llm = True

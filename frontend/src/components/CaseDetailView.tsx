@@ -553,7 +553,7 @@ export function CaseDetailView({ caseId, onBack, onCaseUpdated }: CaseDetailView
                 </a>
               ) : (
                 <div className="col-span-2 rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-center text-xs text-[var(--ink-muted)]">
-                  Нарушений нет — предостережение не формируется
+                  Нарушений нет – предостережение не формируется
                 </div>
               )}
             </div>

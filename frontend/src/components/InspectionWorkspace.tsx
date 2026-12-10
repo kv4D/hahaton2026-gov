@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { type DragEvent, useEffect, useState } from "react";
 import {
   ArrowRight,
+  ArrowSquareOut,
   CaretDown,
   CaretUp,
   CheckCircle,
   CloudArrowUp,
+  DownloadSimple,
   FileArchive,
   FileDoc,
   FileXls,
@@ -12,6 +14,7 @@ import {
   Plus,
   Trash,
   WarningCircle,
+  X,
 } from "@phosphor-icons/react";
 import { api } from "../api";
 import type {
@@ -22,6 +25,9 @@ import type {
   RegistrySnapshot,
 } from "../types";
 import { fmtDateRu } from "./StatusBadges";
+
+const OFFICIAL_REGISTRY_PAGE_URL = "http://mintrans.krskstate.ru/transport/page8642";
+const OFFICIAL_REGISTRY_FILE_URL = "http://mintrans.krskstate.ru/dat/File/29/reestr_mezhmun_marshrut_24.xlsx";
 
 interface InspectionWorkspaceProps {
   runs: InspectionRun[];
@@ -53,11 +59,13 @@ export function InspectionWorkspace({
   // Показывать форму загрузки если нет активной проверки или нажали «Новая проверка»
   const [showUploadForm, setShowUploadForm] = useState<boolean>(() => !activeRun);
 
-  // Поля формы загрузки (1 простой шаг)
+  // Поля формы загрузки
   const [ktuFiles, setKtuFiles] = useState<File[]>([]);
   const [planFile, setPlanFile] = useState<File | null>(null);
   const [journalFile, setJournalFile] = useState<File | null>(null);
   const [registryFile, setRegistryFile] = useState<File | null>(null);
+  // По умолчанию выключен – просит загрузить свежий файл Реестра; можно включить, чтобы взять сохранённый из базы
+  const [useSavedRegistry, setUseSavedRegistry] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [periodLabel, setPeriodLabel] = useState("");
   const [approvalDate, setApprovalDate] = useState("");
@@ -69,6 +77,7 @@ export function InspectionWorkspace({
 
   const [submitting, setSubmitting] = useState(false);
   const [updatingRegistry, setUpdatingRegistry] = useState(false);
+  const [dragZone, setDragZone] = useState<"ktu" | "plan" | "journal" | "registry" | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [formNotice, setFormNotice] = useState<string | null>(null);
 
@@ -85,12 +94,84 @@ export function InspectionWorkspace({
     setOnlyPlan(Boolean(planCaseIds && planCaseIds.length > 0));
   }, [activeRun?.id, planCaseIds?.length]);
 
-  // Если загрузился первый прогон (например, по демо-кнопке), переходим к результатам
+  // Если все прогоны удалены («Очистить данные»), сразу показываем чистую форму загрузки
   useEffect(() => {
-    if (activeRun && runs.length > 0 && showUploadForm && !submitting) {
-      // оставляем форму открытой, только если пользователь сам нажал «Новая проверка»
+    if (!activeRun) {
+      setShowUploadForm(true);
     }
-  }, [activeRun, runs.length, showUploadForm, submitting]);
+  }, [activeRun]);
+
+  const addKtuFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    setFormError(null);
+    const valid = incoming.filter((f) => /\.(xlsm|xlsx)$/i.test(f.name));
+    if (valid.length === 0) {
+      setFormError("Для сведений КТУ подходят только файлы .xlsm или .xlsx.");
+      return;
+    }
+    const excerptFile = valid.find((f) => /выдержка/i.test(f.name));
+    if (excerptFile) {
+      setFormError(
+        `Файл «${excerptFile.name}» похож на готовую Выдержку КТУ. Для расчёта загрузите исходные ежемесячные файлы формата «за месяц (Месяц).xlsm».`,
+      );
+      return;
+    }
+    setKtuFiles((prev) => {
+      const merged = [...prev];
+      for (const file of valid) {
+        if (!merged.some((item) => item.name === file.name && item.size === file.size)) {
+          merged.push(file);
+        }
+      }
+      return merged.slice(0, 3);
+    });
+  };
+
+  const makeDropHandlers = (
+    zone: "ktu" | "plan" | "journal" | "registry",
+    onFiles: (files: File[]) => void,
+  ) => ({
+    onDragEnter: (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDragZone(zone);
+    },
+    onDragOver: (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      if (dragZone !== zone) setDragZone(zone);
+    },
+    onDragLeave: (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+      setDragZone((cur) => (cur === zone ? null : cur));
+    },
+    onDrop: (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDragZone(null);
+      const dropped = Array.from(e.dataTransfer?.files || []);
+      if (dropped.length > 0) onFiles(dropped);
+    },
+  });
+
+  // Если Реестр в базе очистили (0 маршрутов), автоматически выключаем переключатель «из базы»
+  useEffect(() => {
+    if (!registry || registry.summary.routes_total === 0) {
+      setUseSavedRegistry(false);
+    }
+  }, [registry]);
+
+  const hasRegistryInDb = Boolean(registry && registry.summary.routes_total > 0);
+  const savedJournal = registry?.saved_journal;
+  const registrySatisfied = registryFile !== null || (useSavedRegistry && hasRegistryInDb);
+  const missingRequired: string[] = [];
+  if (ktuFiles.length === 0) missingRequired.push("сведения КТУ (.xlsm)");
+  if (!planFile) missingRequired.push("Приложение № 1 (.docx)");
+  if (!registrySatisfied) missingRequired.push("Реестр маршрутов (.xlsx)");
+  const canSubmit = !submitting && missingRequired.length === 0;
 
   // Загружаем список перевозчиков для активной проверки
   useEffect(() => {
@@ -141,8 +222,8 @@ export function InspectionWorkspace({
 
   const handleStartInspection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (ktuFiles.length < 1 || ktuFiles.length > 3) {
-      setFormError("Выберите от 1 до 3 файлов сведений КТУ (.xlsm).");
+    if (missingRequired.length > 0) {
+      setFormError(`Заполните обязательные пункты: ${missingRequired.join(", ")}.`);
       return;
     }
 
@@ -151,11 +232,16 @@ export function InspectionWorkspace({
     setFormNotice(null);
 
     try {
-      // 1. Загружаем файлы КТУ (+ опционально Реестр и Журнал)
+      // 1. Загружаем файлы КТУ + Реестр (если не включено «Взять из базы») + Журнал (если загружен новый; иначе подставится сохранённый)
       const fd = new FormData();
       ktuFiles.forEach((f) => fd.append("ktu_files", f));
-      if (registryFile) fd.append("registry_file", registryFile);
-      if (journalFile) fd.append("journal_file", journalFile);
+      if (!useSavedRegistry && registryFile) {
+        fd.append("registry_file", registryFile);
+      }
+      if (journalFile) {
+        fd.append("journal_file", journalFile);
+      }
+      fd.append("use_saved_journal", "true");
       if (periodLabel.trim()) fd.append("period_label", periodLabel.trim());
       const filledLetters = letters.filter((l) => l.number.trim() || l.date.trim());
       if (filledLetters.length > 0) {
@@ -237,7 +323,7 @@ export function InspectionWorkspace({
               Новая проверка перевозчиков
             </h1>
             <p className="mt-1 text-sm text-[var(--ink-secondary)]">
-              Загрузите таблицы КТУ — система сверит маршруты по нерегулируемым тарифам, рассчитает нарушения и подготовит пакет документов.
+              Загрузите таблицы КТУ – система сверит маршруты по нерегулируемым тарифам, рассчитает нарушения и подготовит пакет документов.
             </p>
           </div>
           {activeRun && (
@@ -268,19 +354,30 @@ export function InspectionWorkspace({
           onSubmit={handleStartInspection}
           className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-6"
         >
-          {/* Главный обязательный шаг — файлы КТУ */}
+          {/* 1. Главный обязательный шаг – файлы КТУ (с Drag & Drop) */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <label className="text-sm font-semibold text-[var(--ink-primary)]">
                 1. Сведения о перевозчиках от КТУ (.xlsm)
               </label>
-              <span className="text-xs font-medium text-[var(--accent)]">Обязательно</span>
+              <span className="text-xs font-semibold text-[var(--accent)]">Обязательно</span>
             </div>
 
-            <label className="block rounded-xl border-2 border-dashed border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)] p-6 text-center transition-colors cursor-pointer">
+            <label
+              {...makeDropHandlers("ktu", addKtuFiles)}
+              className={`block rounded-xl border-2 border-dashed p-5 text-center transition-all cursor-pointer ${
+                dragZone === "ktu"
+                  ? "border-[var(--accent)] bg-[var(--accent-tint)] scale-[1.01]"
+                  : ktuFiles.length > 0
+                    ? "border-emerald-400/70 bg-emerald-50/30 dark:bg-emerald-950/20"
+                    : "border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)]"
+              }`}
+            >
               <CloudArrowUp size={32} className="mx-auto text-[var(--accent)]" />
-              <div className="mt-2 text-sm font-semibold text-[var(--ink-primary)]">
-                Нажмите, чтобы выбрать 1 или 3 файла КТУ
+              <div className="mt-1.5 text-sm font-semibold text-[var(--ink-primary)]">
+                {dragZone === "ktu"
+                  ? "Отпустите файлы КТУ здесь"
+                  : "Перетащите сюда 1 или 3 файла КТУ – или нажмите для выбора"}
               </div>
               <div className="mt-1 text-xs text-[var(--ink-muted)]">{modeHint}</div>
               <input
@@ -289,8 +386,8 @@ export function InspectionWorkspace({
                 accept=".xlsm,.xlsx"
                 className="hidden"
                 onChange={(e) => {
-                  const list = Array.from(e.target.files || []);
-                  if (list.length > 0) setKtuFiles(list.slice(0, 3));
+                  addKtuFiles(Array.from(e.target.files || []));
+                  e.target.value = "";
                 }}
               />
             </label>
@@ -319,71 +416,290 @@ export function InspectionWorkspace({
             )}
           </div>
 
-          {/* Дополнительные файлы (всё понятно, без лишних экранов) */}
-          <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
+          {/* 2. Приложение № 1 – Обязательно */}
+          <div className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-semibold text-[var(--ink-primary)]">
-                2. Дополнительные файлы (если есть)
+                2. Перечень контролируемых лиц (.docx)
               </span>
-              <span className="text-xs text-[var(--ink-muted)]">Необязательно</span>
+              <span className="text-xs font-semibold text-[var(--accent)]">Обязательно</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <label className="rounded-xl border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)] p-3 space-y-1 cursor-pointer transition-colors">
-                <div className="font-semibold text-[var(--ink-primary)]">
-                  Приложение № 1 (.docx)
+            <div
+              {...makeDropHandlers("plan", (files) => {
+                const f = files.find((x) => /\.docx$/i.test(x.name));
+                if (!f) {
+                  setFormError("Для Приложения № 1 нужен файл Word (.docx).");
+                  return;
+                }
+                setFormError(null);
+                setPlanFile(f);
+              })}
+              className={`relative rounded-xl border-2 border-dashed p-4 transition-all ${
+                dragZone === "plan"
+                  ? "border-[var(--accent)] bg-[var(--accent-tint)]"
+                  : planFile
+                    ? "border-emerald-400/70 bg-emerald-50/30 dark:bg-emerald-950/20"
+                    : "border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)]"
+              }`}
+            >
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <div className="min-w-0 pr-6">
+                  <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">
+                    {dragZone === "plan"
+                      ? "Отпустите файл Приложения № 1 здесь"
+                      : planFile
+                        ? planFile.name
+                        : "Перетащите Перечень контролируемых лиц (.docx) сюда – или нажмите для выбора"}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                    Задаёт список проверяемых перевозчиков, требования и период дат проведения
+                  </div>
                 </div>
-                <div className="text-[11px] text-[var(--ink-muted)] leading-snug">
-                  Перечень проверяемых перевозчиков и окно дат
-                </div>
-                <div className="pt-1 text-[11px] font-medium text-[var(--accent)] truncate">
-                  {planFile ? planFile.name : "Выбрать файл..."}
-                </div>
+                <span className="shrink-0 text-xs font-semibold text-[var(--accent)]">
+                  {planFile ? "Заменить" : "Выбрать"}
+                </span>
                 <input
                   type="file"
                   accept=".docx"
                   className="hidden"
-                  onChange={(e) => setPlanFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    setPlanFile(e.target.files?.[0] || null);
+                    e.target.value = "";
+                  }}
                 />
               </label>
+              {planFile && (
+                <button
+                  type="button"
+                  aria-label="Убрать Приложение № 1"
+                  onClick={() => setPlanFile(null)}
+                  className="absolute top-3 right-3 text-[var(--ink-muted)] hover:text-red-600 cursor-pointer"
+                >
+                  <X size={14} weight="bold" />
+                </button>
+              )}
+            </div>
+          </div>
 
-              <label className="rounded-xl border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)] p-3 space-y-1 cursor-pointer transition-colors">
-                <div className="font-semibold text-[var(--ink-primary)]">
-                  Журнал заданий (.xlsx)
+          {/* 3. Реестр маршрутов НР – по умолчанию обязателен, есть ссылка на сайт Минтранса и переключатель «из базы» */}
+          <div className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-semibold text-[var(--ink-primary)]">
+                  3. Реестр межмуниципальных маршрутов НР (.xlsx)
+                </span>
+                <span
+                  className={`text-xs font-semibold ${
+                    useSavedRegistry ? "text-[var(--ink-muted)]" : "text-[var(--accent)]"
+                  }`}
+                >
+                  {useSavedRegistry ? "Из базы" : "Обязательно"}
+                </span>
+              </div>
+
+              {/* Переключатель: по умолчанию ВЫКЛЮЧЕН (просит загрузить свежий файл) */}
+              <label
+                className={`inline-flex items-center gap-2 text-xs select-none ${
+                  hasRegistryInDb ? "cursor-pointer text-[var(--ink-secondary)]" : "opacity-50 cursor-not-allowed text-[var(--ink-muted)]"
+                }`}
+                title={
+                  hasRegistryInDb
+                    ? "Включите, чтобы не загружать файл заново и взять сохранённый Реестр из базы"
+                    : "Сначала загрузите файл Реестра хотя бы один раз"
+                }
+              >
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={useSavedRegistry}
+                  disabled={!hasRegistryInDb}
+                  onClick={() => {
+                    if (!hasRegistryInDb) return;
+                    setUseSavedRegistry((v) => !v);
+                    setFormError(null);
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                    useSavedRegistry ? "bg-[var(--accent)]" : "bg-slate-300 dark:bg-slate-600"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                      useSavedRegistry ? "translate-x-4.5" : "translate-x-1"
+                    }`}
+                  />
+                </button>
+                <span className="font-medium">
+                  Взять из базы{hasRegistryInDb ? ` (${registry?.summary.routes_total} маршр.)` : " (пусто)"}
+                </span>
+              </label>
+            </div>
+
+            {/* Прямые ссылки на официальный сайт Минтранса для быстрого скачивания */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 py-2 text-xs">
+              <span className="text-[var(--ink-muted)]">Официальный источник:</span>
+              <a
+                href={OFFICIAL_REGISTRY_FILE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
+              >
+                <DownloadSimple size={14} weight="bold" />
+                Скачать актуальный reestr_mezhmun_marshrut_24.xlsx
+              </a>
+              <a
+                href={OFFICIAL_REGISTRY_PAGE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline"
+              >
+                <ArrowSquareOut size={13} weight="bold" />
+                Страница на сайте Минтранса
+              </a>
+            </div>
+
+            {useSavedRegistry && hasRegistryInDb ? (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                <CheckCircle size={16} weight="bold" className="shrink-0" />
+                <span>
+                  Будет использован уже сохранённый в системе Реестр ({registry?.summary.routes_total} маршр. НР, {registry?.summary.carriers_total} перевозчиков). Чтобы обновить, выключите переключатель выше и перетащите новый файл.
+                </span>
+              </div>
+            ) : (
+              <div
+                {...makeDropHandlers("registry", (files) => {
+                  const f = files.find((x) => /\.xlsx$/i.test(x.name));
+                  if (!f) {
+                    setFormError("Для Реестра маршрутов нужен файл Excel (.xlsx).");
+                    return;
+                  }
+                  setFormError(null);
+                  setRegistryFile(f);
+                })}
+                className={`relative rounded-xl border-2 border-dashed p-4 transition-all ${
+                  dragZone === "registry"
+                    ? "border-[var(--accent)] bg-[var(--accent-tint)]"
+                    : registryFile
+                      ? "border-emerald-400/70 bg-emerald-50/30 dark:bg-emerald-950/20"
+                      : "border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)]"
+                }`}
+              >
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div className="min-w-0 pr-6">
+                    <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">
+                      {dragZone === "registry"
+                        ? "Отпустите файл Реестра (.xlsx) здесь"
+                        : registryFile
+                          ? registryFile.name
+                          : "Перетащите скачанный Реестр (.xlsx) сюда – или нажмите для выбора"}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      Скачайте свежий файл по ссылке выше и перетащите его прямо в это окно
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-xs font-semibold text-[var(--accent)]">
+                    {registryFile ? "Заменить" : "Выбрать"}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".xlsx"
+                    className="hidden"
+                    onChange={(e) => {
+                      setRegistryFile(e.target.files?.[0] || null);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                {registryFile && (
+                  <button
+                    type="button"
+                    aria-label="Убрать файл Реестра"
+                    onClick={() => setRegistryFile(null)}
+                    className="absolute top-3 right-3 text-[var(--ink-muted)] hover:text-red-600 cursor-pointer"
+                  >
+                    <X size={14} weight="bold" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Журнал заданий – Необязательно (если уже загружался, сохраняется и подставляется автоматически) */}
+          <div className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-[var(--ink-primary)]">
+                4. Журнал учёта заданий (.xlsx)
+              </span>
+              <span className="text-xs text-[var(--ink-muted)]">Необязательно</span>
+            </div>
+
+            {savedJournal?.exists && !journalFile && (
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                <CheckCircle size={15} weight="bold" className="shrink-0" />
+                <span>
+                  В системе уже сохранён журнал <strong>{savedJournal.filename}</strong> (записей: {savedJournal.entries_count}, след. № <strong>{savedJournal.next_task_number}</strong>) – он подставится автоматически.
+                </span>
+              </div>
+            )}
+
+            <div
+              {...makeDropHandlers("journal", (files) => {
+                const f = files.find((x) => /\.xlsx$/i.test(x.name));
+                if (!f) {
+                  setFormError("Для Журнала заданий нужен файл Excel (.xlsx).");
+                  return;
+                }
+                setFormError(null);
+                setJournalFile(f);
+              })}
+              className={`relative rounded-xl border border-dashed p-3.5 transition-all ${
+                dragZone === "journal"
+                  ? "border-[var(--accent)] bg-[var(--accent-tint)]"
+                  : journalFile
+                    ? "border-emerald-400/70 bg-emerald-50/30 dark:bg-emerald-950/20"
+                    : "border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)]"
+              }`}
+            >
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <div className="min-w-0 pr-6">
+                  <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">
+                    {dragZone === "journal"
+                      ? "Отпустите Журнал заданий (.xlsx) здесь"
+                      : journalFile
+                        ? journalFile.name
+                        : savedJournal?.exists
+                          ? "Перетащите новый Журнал (.xlsx), если нужно заменить сохранённый"
+                          : "Перетащите Журнал заданий (.xlsx) – сохранится в системе на будущее"}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                    {savedJournal?.exists
+                      ? "Можно оставить пустым – нумерация продолжится автоматически"
+                      : "Если не загружать, система создаст новый журнал по форме с № 001НР"}
+                  </div>
                 </div>
-                <div className="text-[11px] text-[var(--ink-muted)] leading-snug">
-                  Чтобы продолжить нумерацию и дописать строки
-                </div>
-                <div className="pt-1 text-[11px] font-medium text-[var(--accent)] truncate">
-                  {journalFile ? journalFile.name : "Выбрать файл..."}
-                </div>
+                <span className="shrink-0 text-xs font-medium text-[var(--accent)]">
+                  {journalFile ? "Заменить" : "Выбрать"}
+                </span>
                 <input
                   type="file"
                   accept=".xlsx"
                   className="hidden"
-                  onChange={(e) => setJournalFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    setJournalFile(e.target.files?.[0] || null);
+                    e.target.value = "";
+                  }}
                 />
               </label>
-
-              <label className="rounded-xl border border-[var(--border-hairline)] hover:border-[var(--accent)] bg-[var(--bg-canvas)] p-3 space-y-1 cursor-pointer transition-colors">
-                <div className="font-semibold text-[var(--ink-primary)]">
-                  Свежий Реестр (.xlsx)
-                </div>
-                <div className="text-[11px] text-[var(--ink-muted)] leading-snug">
-                  {registry
-                    ? `В базе уже ${registry.summary.routes_total} маршр. НР`
-                    : "Справочник маршрутов НР"}
-                </div>
-                <div className="pt-1 text-[11px] font-medium text-[var(--accent)] truncate">
-                  {registryFile ? registryFile.name : "Обновить файл..."}
-                </div>
-                <input
-                  type="file"
-                  accept=".xlsx"
-                  className="hidden"
-                  onChange={(e) => setRegistryFile(e.target.files?.[0] || null)}
-                />
-              </label>
+              {journalFile && (
+                <button
+                  type="button"
+                  aria-label="Убрать Журнал заданий"
+                  onClick={() => setJournalFile(null)}
+                  className="absolute top-3 right-3 text-[var(--ink-muted)] hover:text-red-600 cursor-pointer"
+                >
+                  <X size={14} weight="bold" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -519,13 +835,20 @@ export function InspectionWorkspace({
           </div>
 
           {/* Главная кнопка действия */}
-          <button
-            type="submit"
-            disabled={submitting || ktuFiles.length === 0}
-            className="w-full rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white py-3 text-sm font-semibold transition-colors disabled:opacity-45 cursor-pointer"
-          >
-            {submitting ? "Выполняется расчёт и формирование документов..." : "Проверить и сформировать документы"}
-          </button>
+          <div className="space-y-1.5">
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              className="w-full rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white py-3 text-sm font-semibold transition-colors disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+            >
+              {submitting ? "Выполняется расчёт и формирование документов..." : "Проверить и сформировать документы"}
+            </button>
+            {missingRequired.length > 0 && (
+              <div className="text-center text-[11px] text-[var(--ink-muted)]">
+                Для запуска добавьте: {missingRequired.join(", ")}
+              </div>
+            )}
+          </div>
         </form>
 
         {/* Скромная строка с тестовыми данными (не мешает работе в «голой» системе) */}
@@ -597,18 +920,28 @@ export function InspectionWorkspace({
               </strong>
             </span>
             {registry && (
-              <label className="inline-flex items-center gap-1 text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer">
-                <span>
-                  · Реестр: {registry.summary.routes_total} маршр. НР (
-                  {updatingRegistry ? "обновление..." : "обновить .xlsx"})
-                </span>
-                <input
-                  type="file"
-                  accept=".xlsx"
-                  className="hidden"
-                  onChange={(e) => handleQuickRegistryUpload(e.target.files?.[0] || null)}
-                />
-              </label>
+              <span className="inline-flex items-center gap-2 text-[var(--ink-muted)]">
+                <span>· Реестр: {registry.summary.routes_total} маршр. НР</span>
+                <a
+                  href={OFFICIAL_REGISTRY_FILE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 text-[var(--accent)] hover:underline font-medium"
+                >
+                  скачать с сайта
+                  <ArrowSquareOut size={11} weight="bold" />
+                </a>
+                <span>/</span>
+                <label className="hover:text-[var(--accent)] hover:underline cursor-pointer">
+                  <span>{updatingRegistry ? "загрузка..." : "загрузить .xlsx"}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx"
+                    className="hidden"
+                    onChange={(e) => handleQuickRegistryUpload(e.target.files?.[0] || null)}
+                  />
+                </label>
+              </span>
             )}
           </div>
         </div>
@@ -676,7 +1009,7 @@ export function InspectionWorkspace({
             <div className="flex items-center gap-2 font-semibold">
               <WarningCircle size={16} weight="bold" />
               <span>
-                Найдены расхождения КТУ с Реестром ({activeRun.unmatched_rows.length}) — проверьте актуальность перевозчика
+                Найдены расхождения КТУ с Реестром ({activeRun.unmatched_rows.length}) – проверьте актуальность перевозчика
               </span>
             </div>
             <button
@@ -691,7 +1024,7 @@ export function InspectionWorkspace({
             <div className="pt-1 space-y-1 border-t border-amber-200/70 dark:border-amber-900">
               {activeRun.unmatched_rows.map((u, idx) => (
                 <div key={idx}>
-                  <strong>№ {u.route_number_norm}</strong> — в КТУ «{u.ktu_carrier_raw}» ({u.note || u.method})
+                  <strong>№ {u.route_number_norm}</strong> – в КТУ «{u.ktu_carrier_raw}» ({u.note || u.method})
                 </div>
               ))}
             </div>

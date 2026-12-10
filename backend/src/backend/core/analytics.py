@@ -100,7 +100,7 @@ def detect_systemic_glonass_outages(
                     "median_baseline": round(median_bg, 1),
                     "hint": (
                         f"Синхронное отсутствие ГЛОНАСС {day}-го числа сразу у {affected_carriers} "
-                        f"независимых перевозчиков — рекомендуется проверить наличие техсбоя КТУ (ст. 12.3)."
+                        f"независимых перевозчиков – рекомендуется проверить наличие техсбоя КТУ (ст. 12.3)."
                     ),
                 }
             )
@@ -128,7 +128,7 @@ def _build_case_summary(
             v_chunks.append(f"пп. «в» (ГЛОНАСС): {case.violation_v_count}")
         if case.violation_d_count:
             v_chunks.append(f"пп. «д» (тарифы): {case.violation_d_count}")
-        parts.append("Выявлены нарушения — " + ", ".join(v_chunks) + ".")
+        parts.append("Выявлены нарушения – " + ", ".join(v_chunks) + ".")
     else:
         parts.append("Нарушений обязательных требований не выявлено.")
 
@@ -172,6 +172,7 @@ def compute_run_analytics(
             "monthly_trend": [],
             "risk_distribution": {lvl.value: 0 for lvl in RiskLevel},
             "top_violators": [],
+            "carriers_breakdown": [],
             "early_warnings": [],
             "anomalies": [],
             "glonass_outage_candidates": [],
@@ -286,7 +287,7 @@ def compute_run_analytics(
                     "metric_value": eff_pct,
                     "explanation": (
                         f"Пограничная зона срывов ({eff_pct:.1f}% при пороге 10.0%): "
-                        f"высокий риск пропуска или оспаривания — требуется HITL-проверка."
+                        f"высокий риск пропуска или оспаривания – требуется HITL-проверка."
                     ),
                 }
             )
@@ -301,7 +302,7 @@ def compute_run_analytics(
                     "route_number": a.route_number_snapshot,
                     "metric_value": eff_pct,
                     "explanation": (
-                        f"ГЛОНАСС передавался без сбоев (0 дн. простоя), но сорвано {eff_pct:.1f}% рейсов — "
+                        f"ГЛОНАСС передавался без сбоев (0 дн. простоя), но сорвано {eff_pct:.1f}% рейсов – "
                         f"автобусы не выходят на расписание при исправной навигации."
                     ),
                 }
@@ -317,7 +318,7 @@ def compute_run_analytics(
                     "metric_value": a.glonass_missing_days_count,
                     "explanation": (
                         f"Низкий процент срывов ({eff_pct:.1f}%), но {a.glonass_missing_days_count} дн. "
-                        f"без передачи ГЛОНАСС — вероятна неисправность или отключение навигационного блока."
+                        f"без передачи ГЛОНАСС – вероятна неисправность или отключение навигационного блока."
                     ),
                 }
             )
@@ -390,10 +391,50 @@ def compute_run_analytics(
 
         total_planned = sum(a.planned_total for a in rows)
         total_unfulfilled = sum(a.unfulfilled_effective for a in rows)
+        total_delayed = sum(a.delayed_trips_gt10m for a in rows)
         weighted_fail = (total_unfulfilled / total_planned) * 100.0 if total_planned > 0 else 0.0
         max_fail = max(eff_pcts)
         max_slope = max(slopes)
         max_proj = max(projs)
+
+        carrier_monthly: list[dict[str, Any]] = []
+        for m_idx in range(num_months):
+            p_sum = sum([a.planned_m1, a.planned_m2, a.planned_m3][m_idx] for a in rows)
+            u_sum = sum([a.unfulfilled_m1, a.unfulfilled_m2, a.unfulfilled_m3][m_idx] for a in rows)
+            f_pct = round((u_sum / p_sum) * 100.0, 1) if p_sum > 0 else 0.0
+            carrier_monthly.append(
+                {
+                    "month_label": month_labels[m_idx],
+                    "planned": p_sum,
+                    "unfulfilled": u_sum,
+                    "fail_pct": f_pct,
+                }
+            )
+
+        carrier_routes_detail = [
+            {
+                "route_number": a.route_number_snapshot,
+                "route_name": a.route_name_snapshot or "",
+                "planned_m1": a.planned_m1,
+                "planned_m2": a.planned_m2,
+                "planned_m3": a.planned_m3,
+                "unfulfilled_m1": a.unfulfilled_m1,
+                "unfulfilled_m2": a.unfulfilled_m2,
+                "unfulfilled_m3": a.unfulfilled_m3,
+                "planned_total": a.planned_total,
+                "unfulfilled_effective": a.unfulfilled_effective,
+                "fail_pct": route_metrics[a.id]["eff_pct"],
+                "glonass_days": ",".join(str(d) for d in parse_day_list(a.glonass_missing_days)),
+                "glonass_count": a.glonass_missing_days_count,
+                "full_day_miss_days": ",".join(str(d) for d in parse_day_list(a.full_day_miss_days)),
+                "delayed_trips_gt10m": a.delayed_trips_gt10m,
+                "violation_b": a.violation_b,
+                "violation_v": a.violation_v,
+                "violation_d": a.violation_d,
+                "is_borderline": a.is_borderline,
+            }
+            for a in sorted(rows, key=lambda item: item.route_number_snapshot)
+        ]
 
         # Объяснимая аддитивная шкала 0..100
         fail_component = min(40.0, (0.65 * max_fail + 0.35 * weighted_fail) * 0.45)
@@ -408,7 +449,7 @@ def compute_run_analytics(
             + (2.0 if (case.violation_b_count + case.violation_v_count) >= 2 else 0.0),
         )
 
-        # Если нарушений нет, но есть риск — ограничиваем верхнюю границу чтобы чистые перевозчики не попадали в HIGH
+        # Если нарушений нет, но есть риск – ограничиваем верхнюю границу чтобы чистые перевозчики не попадали в HIGH
         raw_score = fail_component + trend_component + glonass_component + ops_component + systemic_component
         if not case.has_violations:
             raw_score = min(raw_score, 24.9)
@@ -435,9 +476,15 @@ def compute_run_analytics(
                 "needs_attention": case.needs_attention,
                 "risk_score": case.risk_score,
                 "risk_level": case.risk_level.value,
+                "planned_total": total_planned,
+                "unfulfilled_total": total_unfulfilled,
+                "weighted_fail_pct": round(weighted_fail, 1),
                 "max_fail_pct": round(max_fail, 1),
                 "max_glonass_days": glonass_max,
+                "delayed_total": total_delayed,
                 "ai_summary": case.ai_summary,
+                "monthly_trend": carrier_monthly,
+                "routes": carrier_routes_detail,
             }
         )
 
@@ -501,6 +548,7 @@ def compute_run_analytics(
         "monthly_trend": monthly_trend,
         "risk_distribution": risk_distribution,
         "top_violators": scored_cases[:10],
+        "carriers_breakdown": scored_cases,
         "early_warnings": early_warnings,
         "anomalies": anomalies,
         "glonass_outage_candidates": glonass_outages,
@@ -768,10 +816,10 @@ def compare_runs(
     items.sort(key=lambda x: (-x["risk_delta"], -x["risk_score_b"]))
     narrative = (
         f"Сравнение «{run_a.period_label}» → «{run_b.period_label}» по {len(common_inns)} перевозчикам: "
-        f"полностью исправились — {counts['resolved']}, улучшили показатели — {counts['improved']}, "
-        f"без нарушений в обоих периодах — {counts['clean_both']}, "
-        f"хронические нарушители — {counts['persistent_violation']}, "
-        f"ухудшили показатели — {counts['worsened']}, новые нарушители — {counts['new_violation']}."
+        f"полностью исправились – {counts['resolved']}, улучшили показатели – {counts['improved']}, "
+        f"без нарушений в обоих периодах – {counts['clean_both']}, "
+        f"хронические нарушители – {counts['persistent_violation']}, "
+        f"ухудшили показатели – {counts['worsened']}, новые нарушители – {counts['new_violation']}."
     )
 
     return {

@@ -16,5 +16,5 @@ uv run backend
 docker compose up --build
 ```
 
-Сервис доступен на `http://localhost:8000`; проверка состояния — `GET /health`.
+Сервис доступен на `http://localhost:8000`; проверка состояния – `GET /health`.
 Остановка: `docker compose down`.

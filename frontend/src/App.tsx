@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   ChartBar,
+  CheckCircle,
   ClipboardText,
   MapTrifold,
   Moon,
   Sun,
+  Trash,
+  WarningCircle,
+  X,
 } from "@phosphor-icons/react";
 import { api } from "./api";
 import { CaseDetailView } from "./components/CaseDetailView";
@@ -21,7 +25,7 @@ export function App() {
     return window.localStorage.getItem("mintrans-theme") === "dark";
   });
 
-  // Главная вкладка по умолчанию — «Проверка» (загрузка таблиц и получение отчётов)
+  // Главная вкладка по умолчанию – «Проверка» (загрузка таблиц и получение отчётов)
   const [activeTab, setActiveTab] = useState<NavTab>("inspection");
   const [runs, setRuns] = useState<InspectionRun[]>([]);
   const [activeRunId, setActiveRunId] = useState<number | null>(null);
@@ -35,6 +39,9 @@ export function App() {
   const [backendStatus, setBackendStatus] = useState<"checking" | "online" | "offline">("checking");
   const [demoBusy, setDemoBusy] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [globalNotice, setGlobalNotice] = useState<string | null>(null);
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
@@ -123,6 +130,31 @@ export function App() {
     setActiveTab("inspection");
   };
 
+  const handleResetData = async (includeRegistry: boolean) => {
+    setResetBusy(true);
+    setGlobalError(null);
+    setGlobalNotice(null);
+    try {
+      const res = await api.resetAllData(includeRegistry);
+      setOpenedCaseId(null);
+      setActiveRunId(null);
+      setPlanCaseIdsByRun({});
+      setMapData(null);
+      setActiveTab("inspection");
+      setShowResetModal(false);
+      await loadBaseData();
+      setGlobalNotice(
+        includeRegistry
+          ? `Полный сброс выполнен: удалено проверок – ${res.deleted_runs}, маршрутов Реестра – ${res.deleted_routes}.`
+          : `История проверок очищена (удалено проверок: ${res.deleted_runs}). Реестр маршрутов сохранён в базе.`,
+      );
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Не удалось очистить данные");
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
   const navItems: Array<{ id: NavTab; label: string; icon: typeof ClipboardText }> = [
     { id: "inspection", label: "Проверка", icon: ClipboardText },
     { id: "map", label: "Карта маршрутов", icon: MapTrifold },
@@ -131,7 +163,7 @@ export function App() {
 
   return (
     <div className="min-h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      {/* Простая верхняя панель — всего 3 понятных раздела */}
+      {/* Простая верхняя панель – всего 3 понятных раздела */}
       <header className="sticky top-0 z-[500] h-16 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 sm:px-6 flex items-center justify-between gap-4">
         <div className="flex items-center gap-6 min-w-0">
           <div className="flex items-center gap-2.5 shrink-0">
@@ -174,15 +206,43 @@ export function App() {
           </nav>
         </div>
 
-        <button
-          type="button"
-          aria-label={darkMode ? "Светлая тема" : "Тёмная тема"}
-          onClick={() => setDarkMode((d) => !d)}
-          className="p-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[var(--ink-secondary)] cursor-pointer"
-        >
-          {darkMode ? <Sun size={16} weight="bold" /> : <Moon size={16} weight="bold" />}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowResetModal(true)}
+            title="Удалить загруженные проверки или всю базу для тестирования с нуля"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-300 text-xs font-medium text-[var(--ink-secondary)] transition-colors cursor-pointer"
+          >
+            <Trash size={15} weight="bold" />
+            <span className="hidden sm:inline">Очистить данные</span>
+          </button>
+
+          <button
+            type="button"
+            aria-label={darkMode ? "Светлая тема" : "Тёмная тема"}
+            onClick={() => setDarkMode((d) => !d)}
+            className="p-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[var(--ink-secondary)] cursor-pointer"
+          >
+            {darkMode ? <Sun size={16} weight="bold" /> : <Moon size={16} weight="bold" />}
+          </button>
+        </div>
       </header>
+
+      {globalNotice && (
+        <div className="border-b border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/50 px-4 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <CheckCircle size={15} weight="bold" />
+            {globalNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setGlobalNotice(null)}
+            className="font-semibold underline cursor-pointer"
+          >
+            Скрыть
+          </button>
+        </div>
+      )}
 
       {backendStatus === "offline" && (
         <div className="border-b border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-2.5 text-xs text-red-800 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
@@ -265,6 +325,78 @@ export function App() {
           />
         )}
       </main>
+      {showResetModal && (
+        <div
+          className="fixed inset-0 z-[1000] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => !resetBusy && setShowResetModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-[var(--ink-primary)]">
+                <WarningCircle size={20} weight="fill" className="text-red-600 shrink-0" />
+                <span>Очистить данные системы</span>
+              </div>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setShowResetModal(false)}
+                className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                aria-label="Закрыть"
+              >
+                <X size={16} weight="bold" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+              Выберите режим очистки для тестирования системы с чистого листа. Действие удаляет загруженные прогоны из базы данных и файлы из <code>storage/files</code>.
+            </p>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => handleResetData(false)}
+                className="w-full text-left rounded-xl border border-[var(--border-hairline)] hover:border-amber-400 hover:bg-amber-50/60 dark:hover:bg-amber-950/30 p-3.5 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                  Удалить только проверки ({runs.length})
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                  Очистит все прогоны и загруженные файлы КТУ. Справочник Реестра маршрутов ({registry?.summary.routes_total ?? 0} маршр.) сохранится.
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => handleResetData(true)}
+                className="w-full text-left rounded-xl border border-red-200 dark:border-red-900/70 hover:bg-red-50 dark:hover:bg-red-950/40 p-3.5 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <div className="text-xs font-semibold text-red-700 dark:text-red-300">
+                  Полный сброс в «голую» систему (включая Реестр и Журнал)
+                </div>
+                <div className="mt-0.5 text-[11px] text-red-700/80 dark:text-red-300/80">
+                  Удалит вообще всё: проверки, перевозчиков, Реестр маршрутов и сохранённый Журнал заданий.
+                </div>
+              </button>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setShowResetModal(false)}
+                className="rounded-lg border border-[var(--border-hairline)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

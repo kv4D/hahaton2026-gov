@@ -179,6 +179,32 @@ export const api = {
       method: "POST",
     }),
 
+  syncRegistryOnline: (force = false) =>
+    apiFetch<{
+      status: string;
+      source_name: string;
+      source_url: string;
+      routes_total: number;
+      routes_added: number;
+      routes_updated: number;
+      routes_owner_changed: number;
+      carriers_added: number;
+    }>(`/api/registry/sync-online?force=${force}`, {
+      method: "POST",
+    }),
+
+  resetAllData: (includeRegistry = false) =>
+    apiFetch<{
+      status: string;
+      include_registry: boolean;
+      deleted_runs: number;
+      deleted_cases: number;
+      deleted_routes: number;
+      deleted_carriers: number;
+    }>(`/api/admin/reset?include_registry=${includeRegistry}`, {
+      method: "POST",
+    }),
+
   updateCarrier: (carrierId: number, payload: Partial<Carrier>) =>
     apiFetch<Carrier>(`/api/carriers/${carrierId}`, {
       method: "PATCH",

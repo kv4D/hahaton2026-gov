@@ -89,7 +89,7 @@ class AnalyticsAndMLTestCase(unittest.TestCase):
                 cases_by_inn[carrier.inn] = c
 
             # Козычев (100% срывов + 30 дн ГЛОНАСС) должен иметь CRITICAL риск,
-            # а Никитин (0 нарушений) — LOW риск
+            # а Никитин (0 нарушений) – LOW риск
             self.assertEqual(cases_by_inn["240300195915"].risk_level, RiskLevel.CRITICAL)
             self.assertEqual(cases_by_inn["246300046600"].risk_level, RiskLevel.LOW)
             self.assertGreater(

@@ -1,4 +1,4 @@
-# Frontend — АРМ инспектора КНД Минтранса
+# Frontend – АРМ инспектора КНД Минтранса
 
 Веб-интерфейс (React + TypeScript + Vite + Tailwind CSS v4 + Leaflet + Recharts) для визуализации всех возможностей бэкенда.
 

@@ -210,7 +210,7 @@ export function MapView({ mapData, loading, darkMode, onOpenCase, onMapReload }:
     };
   }, []);
 
-  // Подложка карты (переключатель 2ГИС / OSM Дороги / Схема ArcGIS — все бесплатные, без API-ключей)
+  // Подложка карты (переключатель 2ГИС / OSM Дороги / Схема ArcGIS – все бесплатные, без API-ключей)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -312,7 +312,7 @@ export function MapView({ mapData, loading, darkMode, onOpenCase, onMapReload }:
       }
     }
 
-    // Если выбран конкретный коридор — подсвечиваем все его промежуточные населённые пункты
+    // Если выбран конкретный коридор – подсвечиваем все его промежуточные населённые пункты
     if (activeCorridor) {
       activeCorridor.waypoints.forEach((wp, idx) => {
         const isTerminal = idx === 0 || idx === activeCorridor.waypoints.length - 1;
@@ -430,7 +430,7 @@ export function MapView({ mapData, loading, darkMode, onOpenCase, onMapReload }:
               </option>
               {mapData?.carriers.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} — {c.routes_count} м-т
+                  {c.name} – {c.routes_count} м-т
                   {c.violations_count > 0 ? ` (наруш.: ${c.violations_count})` : ""}
                 </option>
               ))}
@@ -657,7 +657,7 @@ export function MapView({ mapData, loading, darkMode, onOpenCase, onMapReload }:
             {activeCorridor.routes.length > 1 && (
               <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
                 <div className="text-[11px] font-medium text-[var(--ink-muted)] mb-1.5">
-                  На этом направлении работают {activeCorridor.routes.length} маршрута — переключите для сравнения:
+                  На этом направлении работают {activeCorridor.routes.length} маршрута – переключите для сравнения:
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {activeCorridor.routes.map((r) => {
@@ -843,7 +843,7 @@ export function MapView({ mapData, loading, darkMode, onOpenCase, onMapReload }:
                     <div className="rounded-lg bg-yellow-50 dark:bg-yellow-950/40 border border-yellow-200 dark:border-yellow-900 px-3 py-2 text-xs text-yellow-900 dark:text-yellow-200 flex items-start gap-2">
                       <WarningCircle size={15} className="shrink-0 mt-0.5" weight="bold" />
                       <span>
-                        Пограничная зона 9–11% — рекомендуется проверить уважительные причины (ЧС/ДТП) в карточке HITL.
+                        Пограничная зона 9–11% – рекомендуется проверить уважительные причины (ЧС/ДТП) в карточке HITL.
                       </span>
                     </div>
                   )}
@@ -886,7 +886,7 @@ export function MapView({ mapData, loading, darkMode, onOpenCase, onMapReload }:
                   </ol>
                 ) : (
                   <div className="text-xs text-[var(--ink-muted)]">
-                    Список остановок отсутствует — обновите Реестр (.xlsx).
+                    Список остановок отсутствует – обновите Реестр (.xlsx).
                   </div>
                 )}
               </div>

@@ -153,7 +153,7 @@ class RealFilesParserAndBacktestTestCase(unittest.TestCase):
             result = ingest_inspection_run(
                 session=session,
                 registry_path=REGISTRY_FILE,
-                ktu_paths=[KTU_JUNE, KTU_APRIL, KTU_MAY],  # намеренно вразнобой — должно отсортировать
+                ktu_paths=[KTU_JUNE, KTU_APRIL, KTU_MAY],  # намеренно вразнобой – должно отсортировать
                 journal_path=JOURNAL_FILE,
                 period_label="Q2 2026 (Апрель–Июнь)",
             )
@@ -189,7 +189,7 @@ class RealFilesParserAndBacktestTestCase(unittest.TestCase):
                     a.route_number_snapshot: a for a in assessments
                 }
 
-            # 1. АО "Краевое АТП" (2464156080) — 14 маршрутов, нарушения на 503, 532, 551
+            # 1. АО "Краевое АТП" (2464156080) – 14 маршрутов, нарушения на 503, 532, 551
             katp = assessments_by_inn["2464156080"]
             self.assertEqual(len(katp), 14)
             self.assertNotIn("503/1", katp)
@@ -225,7 +225,7 @@ class RealFilesParserAndBacktestTestCase(unittest.TestCase):
             self.assertTrue(kozychev["577/1"].violation_b)
             self.assertEqual(kozychev["577/1"].glonass_missing_days_count, 30)
 
-            # 4. ИП Креков Ю.И. (246520108838) — склейка "ИП Креков Ю.И." и "ИП Креков Юрий Иванович"
+            # 4. ИП Креков Ю.И. (246520108838) – склейка "ИП Креков Ю.И." и "ИП Креков Юрий Иванович"
             krekov = assessments_by_inn["246520108838"]
             self.assertEqual(set(krekov.keys()), {"548", "560"})
             self.assertEqual((krekov["548"].unfulfilled_effective, krekov["548"].planned_total), (3, 182))
@@ -254,15 +254,15 @@ class RealFilesParserAndBacktestTestCase(unittest.TestCase):
             self.assertTrue(mintrans["557/1"].violation_b)
             self.assertFalse(mintrans["557/1"].violation_v)
 
-            # 7. ИП Никитин И.В. (246300046600) — без нарушений
+            # 7. ИП Никитин И.В. (246300046600) – без нарушений
             self.assertFalse(cases_by_inn["246300046600"].has_violations)
             self.assertEqual(set(assessments_by_inn["246300046600"].keys()), {"545/2", "555", "559"})
 
-            # 8. ИП Никитина М.П. (246310831504) — без нарушений
+            # 8. ИП Никитина М.П. (246310831504) – без нарушений
             self.assertFalse(cases_by_inn["246310831504"].has_violations)
             self.assertEqual(set(assessments_by_inn["246310831504"].keys()), {"545", "545/1", "555/1", "559/1"})
 
-            # 9. ИП Юрьева А.А. (241901869600) — киллер-кейс: 19/182 = 10.4% (пограничная зона!)
+            # 9. ИП Юрьева А.А. (241901869600) – киллер-кейс: 19/182 = 10.4% (пограничная зона!)
             yurieva_case = cases_by_inn["241901869600"]
             yurieva = assessments_by_inn["241901869600"]
             self.assertEqual((yurieva["612"].unfulfilled_effective, yurieva["612"].planned_total), (19, 182))
@@ -273,13 +273,13 @@ class RealFilesParserAndBacktestTestCase(unittest.TestCase):
             self.assertTrue(yurieva_case.needs_attention)
 
             # Проверка Entity Resolution на нетривиальных кейсах:
-            # ИП Сергеев (032101531434) — маршрут 514 без владельца в Реестре сматчен по ФИО и подсвечен HITL
+            # ИП Сергеев (032101531434) – маршрут 514 без владельца в Реестре сматчен по ФИО и подсвечен HITL
             sergeev = assessments_by_inn["032101531434"]
             self.assertIn("514", sergeev)
             self.assertEqual(sergeev["514"].match_method, "fuzzy_carrier_no_reestr_owner")
             self.assertTrue(cases_by_inn["032101531434"].needs_attention)
 
-            # Автоколонна 1967 (2460000959) — 506 (-М) и 574 (-ЗП) сматчены и подсвечены HITL
+            # Автоколонна 1967 (2460000959) – 506 (-М) и 574 (-ЗП) сматчены и подсвечены HITL
             self.assertTrue(cases_by_inn["2460000959"].needs_attention)
 
             # Номера заданий стартуют с 089НР

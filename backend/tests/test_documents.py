@@ -268,12 +268,12 @@ class DocumentsGeneratorTestCase(unittest.TestCase):
             self.assertIn("в отношении которого осуществляется контрольное", koval_text)
             self.assertIn("Индивидуальный предприниматель Коваль Владимир Эдмундович, ИНН: 240100226524", koval_text)
             self.assertNotIn("ОГРН(ИП)", koval_text)
-            # Без плана с тарифами — только пп. «б» и пп. «в», без пп. «д» и без лишних табов
+            # Без плана с тарифами – только пп. «б» и пп. «в», без пп. «д» и без лишних табов
             self.assertIn("пп. «б»", koval_text)
             self.assertIn("пп. «в»", koval_text)
             self.assertNotIn("пп. «д»", koval_text)
             self.assertNotIn("\t\t", koval_text)
-            # Подсказка к п. 3 — в отдельном абзаце, не склеена с текстом требования
+            # Подсказка к п. 3 – в отдельном абзаце, не склеена с текстом требования
             hint_3_paras = [t for t in koval_paras if "указываются обязательные требования" in t]
             self.assertEqual(len(hint_3_paras), 1)
             self.assertTrue(hint_3_paras[0].strip().startswith("(указываются обязательные требования"))

@@ -26,7 +26,7 @@ def parse_day_list(raw: Optional[str]) -> list[int]:
     for token in re.split(r"[,;\s]+", str(raw).strip()):
         if not token:
             continue
-        range_match = re.fullmatch(r"(\d{1,2})\s*[-–—]\s*(\d{1,2})", token)
+        range_match = re.fullmatch(r"(\d{1,2})\s*[-––]\s*(\d{1,2})", token)
         if range_match:
             start, end = int(range_match.group(1)), int(range_match.group(2))
             if 1 <= start <= end <= 31:
@@ -115,7 +115,7 @@ class InspectionRun(SQLModel, table=True):
 
 
 class Carrier(SQLModel, table=True):
-    """Справочник контролируемых лиц (ИП и юрлица), уникальный ключ — ИНН."""
+    """Справочник контролируемых лиц (ИП и юрлица), уникальный ключ – ИНН."""
 
     __tablename__ = "carriers"
 

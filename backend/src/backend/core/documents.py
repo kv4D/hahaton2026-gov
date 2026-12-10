@@ -122,7 +122,7 @@ def _fmt_date_ru(d: date | None) -> str:
 
 def _fmt_pct_ru(val: float | None) -> str:
     if val is None:
-        return "—"
+        return "–"
     return f"{val:.1f}%".replace(".", ",")
 
 
@@ -252,7 +252,7 @@ def _format_official_address(address: str | None, *, is_ip: bool = False) -> str
         p = re.sub(r"\s+", " ", p).strip()
         expanded_parts.append(p)
 
-    # 3. Если после улицы указан голый номер дома/здания ('90', '60А', '6') — подставляем 'здание' / 'дом'
+    # 3. Если после улицы указан голый номер дома/здания ('90', '60А', '6') – подставляем 'здание' / 'дом'
     has_apartment = any("квартира " in p.lower() for p in expanded_parts)
     seen_street = False
     seen_building = False
@@ -274,7 +274,7 @@ def _format_official_address(address: str | None, *, is_ip: bool = False) -> str
             expanded_parts[idx] = f"{prefix} {p}"
             seen_building = True
 
-    # 4. Если не указан регион, но индекс 66xxxx или город Красноярск — добавляем «Красноярский край»
+    # 4. Если не указан регион, но индекс 66xxxx или город Красноярск – добавляем «Красноярский край»
     joined_low = " ".join(expanded_parts).lower()
     has_region = any(
         kw in joined_low for kw in ("край", "область", "республика", "автономный округ")
@@ -320,7 +320,7 @@ def _carrier_display_name(
         ip_short = re.match(r"^ИП\s+(.+)$", base, flags=re.IGNORECASE)
         if ip_short:
             rest = ip_short.group(1).strip()
-            # Если в коротком имени только инициалы, а есть полное ФИО в director — используем director
+            # Если в коротком имени только инициалы, а есть полное ФИО в director – используем director
             if carrier.director and "." in rest and len(carrier.director.split()) >= 2:
                 return f"Индивидуальный предприниматель {carrier.director.strip()}"
             return f"Индивидуальный предприниматель {rest}"
@@ -390,7 +390,7 @@ def _build_task_requirements(
         or bool(case.tariff_violation_json)
     )
 
-    # На случай если в плане ничего не распозналось — всегда проверяем хотя бы пп. «в»
+    # На случай если в плане ничего не распозналось – всегда проверяем хотя бы пп. «в»
     if not (include_b or include_v or include_d):
         include_v = True
 
@@ -616,7 +616,7 @@ def build_erknm_excerpt_text(
                 else ""
             )
             violations.append(
-                f'пп. "б", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 — за {period_title} '
+                f'пп. "б", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 – за {period_title} '
                 f"количество невыполненных рейсов составляет {a.unfulfilled_effective}{excused_note}, "
                 f"количество рейсов, предусмотренных расписанием, составляет {a.planned_total}. "
                 f"Максимально допустимое соотношение (10 %) превышено и составляет {pct_ru}."
@@ -625,13 +625,13 @@ def build_erknm_excerpt_text(
             days = parse_day_list(a.glonass_missing_days)
             days_str = ",".join(str(d) for d in days)
             violations.append(
-                f'пп. "в", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 — {days_str} числа '
+                f'пп. "в", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 – {days_str} числа '
                 f"в {month_prep} не осуществлялась передача мониторинговой информации в КГКУ «КТУ»."
             )
         if a.violation_d:
             text_d = (
                 a.tariff_violation_text
-                or 'пп. "д", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 — нарушен порядок/срок уведомления об изменении тарифа.'
+                or 'пп. "д", п. 1, ст. 12.3 Закона края от 16.03.2017 № 3-502 – нарушен порядок/срок уведомления об изменении тарифа.'
             )
             violations.append(text_d)
 
@@ -642,7 +642,7 @@ def build_erknm_excerpt_text(
             clean_routes.append(a.route_number_snapshot)
 
     if clean_routes and blocks:
-        blocks.append(f"Нарушения на маршрутах №№ {', '.join(clean_routes)} — не выявлены")
+        blocks.append(f"Нарушения на маршрутах №№ {', '.join(clean_routes)} – не выявлены")
 
     return "\n".join(blocks)
 
@@ -720,7 +720,7 @@ def _build_warning_sections(
                 'Подпункт «в», пункт 1, статья 12.3 Закона Красноярского края от 16.03.2017 № 3-502',
                 "Передавать информацию о месте нахождения транспортных средств, используемых для "
                 "регулярных перевозок, в региональную информационную систему навигации, при ее "
-                "отсутствии — в КГКУ «Краевое транспортное управление».",
+                "отсутствии – в КГКУ «Краевое транспортное управление».",
             )
         )
 
@@ -1009,7 +1009,7 @@ def render_task_docx(session: Session, case_id: int) -> bytes:
                 style_source=p_req_extra1,
             )
             _add_right_underline_tab(last_req_p)
-        # Подсказка к п. 3 — отдельный абзац без красной строки (стиль P[09], 9pt)
+        # Подсказка к п. 3 – отдельный абзац без красной строки (стиль P[09], 9pt)
         _insert_paragraph_after(
             last_req_p,
             [
@@ -1269,7 +1269,7 @@ def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
         if a.violation_d:
             status_parts.append("пп. «д»")
         verdict = ", ".join(status_parts) if status_parts else "Норма"
-        glonass = ",".join(str(d) for d in parse_day_list(a.glonass_missing_days)) or "—"
+        glonass = ",".join(str(d) for d in parse_day_list(a.glonass_missing_days)) or "–"
         excused = f" (-{a.excused_trips_hitl})" if a.excused_trips_hitl > 0 else ""
 
         rows_typst.append(
@@ -1316,7 +1316,7 @@ def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
 
 *Период проверки:* {_typst_escape(run.period_label)} #h(1cm) *Дата наблюдения:* {_typst_escape(_fmt_date_ru(case.inspection_date))} \\
 *Контролируемое лицо:* {_typst_escape(_carrier_display_name(carrier))} \\
-*ИНН:* {_typst_escape(carrier.inn)} #h(0.8cm) *ОГРН(ИП):* {_typst_escape(carrier.ogrn or "—")}
+*ИНН:* {_typst_escape(carrier.inn)} #h(0.8cm) *ОГРН(ИП):* {_typst_escape(carrier.ogrn or "–")}
 
 #v(0.25cm)
 *Детализация по маршрутам (невыполнено / план):*
@@ -2070,7 +2070,7 @@ def render_analytics_pdf(session: Session, run_id: int) -> bytes:
 
 #align(center)[
   #text(size: 13pt, weight: "bold")[УПРАВЛЕНЧЕСКИЙ АНАЛИТИЧЕСКИЙ ОТЧЁТ КНД] \\
-  #text(size: 10pt)[Министерство транспорта Красноярского края — {_typst_escape(analytics['period_label'])}]
+  #text(size: 10pt)[Министерство транспорта Красноярского края – {_typst_escape(analytics['period_label'])}]
 ]
 #line(length: 100%, stroke: 0.7pt)
 
@@ -2078,7 +2078,7 @@ def render_analytics_pdf(session: Session, run_id: int) -> bytes:
 - Проверено перевозчиков: *{kpis['total_cases']}* (маршрутов НР: *{kpis['total_routes']}*)
 - Перевозчиков с нарушениями: *{kpis['cases_with_violations']}* (пп. «б»: *{kpis['routes_violation_b']}* маршр., пп. «в»: *{kpis['routes_violation_v']}* маршр.)
 - Требуют внимания инспектора (HITL): *{kpis['cases_needing_attention']}*
-- Распределение рисков: критический — *{rd.get('critical', 0)}*, высокий — *{rd.get('high', 0)}*, средний — *{rd.get('medium', 0)}*, низкий — *{rd.get('low', 0)}*
+- Распределение рисков: критический – *{rd.get('critical', 0)}*, высокий – *{rd.get('high', 0)}*, средний – *{rd.get('medium', 0)}*, низкий – *{rd.get('low', 0)}*
 
 #v(0.2cm)
 *Динамика по месяцам:*

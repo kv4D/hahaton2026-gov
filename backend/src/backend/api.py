@@ -16,7 +16,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import Engine
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from .core.analytics import analyze_daily_krai_sheet, compare_runs, compute_run_analytics
 from .core.geo import build_map_payload, rebuild_all_route_geometries
@@ -39,12 +39,14 @@ from .core.parser import (
     ingest_inspection_run,
     normalize_route_number,
     parse_control_plan_docx,
+    parse_journal_xlsx,
 )
 from .core.registry import (
     bootstrap_registry_if_empty,
     get_registry_snapshot,
     resolve_default_registry_path,
     sync_registry_from_file,
+    sync_registry_from_official_url,
 )
 from .core.tariff_nlp import (
     analyze_tariff_notification_file,
@@ -55,8 +57,10 @@ from .db import engine as default_engine
 from .models import (
     Carrier,
     CarrierCase,
+    GeneratedDocument,
     HitlStatus,
     InspectionRun,
+    RegistrySyncLog,
     RiskLevel,
     Route,
     RouteAssessment,
@@ -337,22 +341,44 @@ def create_app(
             return latest_uploaded
         return resolve_default_registry_path()
 
-    async def _periodic_registry_sync_loop(interval_sec: int) -> None:
-        """Фоновая периодическая проверка обновления файла Реестра по SHA-256."""
-        while True:
-            await asyncio.sleep(interval_sec)
-            source = _resolve_registry_source()
-            if source is None:
-                continue
-            try:
-                with Session(target_engine) as session:
-                    res = sync_registry_from_file(session, source, force=False)
+    auto_sync_online = os.getenv("REGISTRY_AUTO_SYNC_ONLINE", "0") == "1"
+
+    def _run_background_registry_sync() -> None:
+        with Session(target_engine) as session:
+            if auto_sync_online:
+                try:
+                    res, url = sync_registry_from_official_url(
+                        session,
+                        target_files_dir / "registry",
+                        force=False,
+                    )
                     if res.status == "updated":
                         logger.info(
-                            "Фоновая синхронизация обновила Реестр: +%d маршр., смена владельца: %d",
+                            "Онлайн-синхронизация с %s обновила Реестр: +%d маршр., смена владельца: %d",
+                            url,
                             res.routes_added,
                             res.routes_owner_changed,
                         )
+                    return
+                except Exception as exc:
+                    logger.warning("Не удалось скачать Реестр с сайта Минтранса: %s", exc)
+            source = _resolve_registry_source()
+            if source is None:
+                return
+            res = sync_registry_from_file(session, source, force=False)
+            if res.status == "updated":
+                logger.info(
+                    "Фоновая синхронизация обновила Реестр: +%d маршр., смена владельца: %d",
+                    res.routes_added,
+                    res.routes_owner_changed,
+                )
+
+    async def _periodic_registry_sync_loop(interval_sec: int) -> None:
+        """Фоновая периодическая проверка обновления файла Реестра (с сайта Минтранса или локально) по SHA-256."""
+        while True:
+            await asyncio.sleep(interval_sec)
+            try:
+                await asyncio.to_thread(_run_background_registry_sync)
             except Exception:
                 logger.exception("Ошибка фоновой синхронизации Реестра")
 
@@ -364,7 +390,7 @@ def create_app(
             if source is not None:
                 with Session(target_engine) as session:
                     bootstrap_registry_if_empty(session, source)
-                    # Если БД была создана до добавления stops_raw / дорожной геометрии — разово дозаполним
+                    # Если БД была создана до добавления stops_raw / дорожной геометрии – разово дозаполним
                     missing_geo = session.exec(
                         select(Route.id).where(
                             Route.is_unregulated == True,  # noqa: E712
@@ -408,9 +434,65 @@ def create_app(
 
     # --- Реестр маршрутов и перевозчиков ---
 
+    def _saved_journal_path() -> Path:
+        return target_files_dir / "journal" / "latest_journal.xlsx"
+
+    def _saved_journal_meta_path() -> Path:
+        return target_files_dir / "journal" / "meta.json"
+
+    def _get_saved_journal_info() -> dict[str, Any]:
+        jpath = _saved_journal_path()
+        if not jpath.is_file():
+            return {
+                "exists": False,
+                "filename": None,
+                "entries_count": 0,
+                "last_seq": 0,
+                "next_task_number": "001НР",
+            }
+        filename = jpath.name
+        mpath = _saved_journal_meta_path()
+        if mpath.is_file():
+            try:
+                meta = json.loads(mpath.read_text(encoding="utf-8"))
+                filename = meta.get("filename") or filename
+            except Exception:
+                pass
+        try:
+            parsed = parse_journal_xlsx(jpath)
+            return {
+                "exists": True,
+                "filename": filename,
+                "entries_count": len(parsed.entries),
+                "last_seq": parsed.last_seq,
+                "next_task_number": parsed.next_task_number,
+            }
+        except Exception:
+            return {
+                "exists": True,
+                "filename": filename,
+                "entries_count": 0,
+                "last_seq": 0,
+                "next_task_number": "001НР",
+            }
+
+    def _persist_saved_journal(source_path: Path, original_filename: str | None) -> None:
+        jdir = target_files_dir / "journal"
+        jdir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_path, _saved_journal_path())
+        _saved_journal_meta_path().write_text(
+            json.dumps(
+                {"filename": original_filename or source_path.name},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
     @app.get("/api/registry")
     def get_registry(session: Session = Depends(_get_session)) -> dict[str, Any]:
-        return get_registry_snapshot(session)
+        snap = get_registry_snapshot(session)
+        snap["saved_journal"] = _get_saved_journal_info()
+        return snap
 
     @app.get("/api/registry/map")
     def get_registry_map(session: Session = Depends(_get_session)) -> dict[str, Any]:
@@ -490,6 +572,89 @@ def create_app(
             "diff": res.diff,
         }
 
+    @app.post("/api/registry/sync-online")
+    def sync_registry_online(
+        force: bool = Query(default=False),
+        session: Session = Depends(_get_session),
+    ) -> dict[str, Any]:
+        """Скачивает актуальный Реестр с официального сайта Минтранса (mintrans.krskstate.ru) и синхронизирует БД."""
+        try:
+            res, resolved_url = sync_registry_from_official_url(
+                session,
+                target_files_dir / "registry",
+                force=force,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Не удалось скачать или разобрать Реестр с сайта Минтранса: {exc}",
+            ) from exc
+
+        return {
+            "log_id": res.log_id,
+            "source_name": res.source_name,
+            "source_url": resolved_url,
+            "file_hash": res.file_hash,
+            "status": res.status,
+            "routes_total": res.routes_total,
+            "routes_added": res.routes_added,
+            "routes_updated": res.routes_updated,
+            "routes_owner_changed": res.routes_owner_changed,
+            "routes_unassigned": res.routes_unassigned,
+            "carriers_added": res.carriers_added,
+            "carriers_updated": res.carriers_updated,
+            "diff": res.diff,
+        }
+
+    @app.post("/api/admin/reset")
+    def reset_all_data(
+        include_registry: bool = Query(default=False),
+        session: Session = Depends(_get_session),
+    ) -> dict[str, Any]:
+        """Удаляет проверки и загруженные файлы (или всю базу целиком при include_registry=true) для чистого старта."""
+        runs_count = len(session.exec(select(InspectionRun.id)).all())
+        cases_count = len(session.exec(select(CarrierCase.id)).all())
+        routes_count = 0
+        carriers_count = 0
+
+        # Удаляем в порядке внешних ключей (carrier_cases ссылается на carriers с ON DELETE RESTRICT)
+        session.exec(delete(GeneratedDocument))
+        session.exec(delete(RouteAssessment))
+        session.exec(delete(CarrierCase))
+        session.exec(delete(InspectionRun))
+
+        runs_dir = target_files_dir / "runs"
+        if runs_dir.is_dir():
+            shutil.rmtree(runs_dir, ignore_errors=True)
+            runs_dir.mkdir(parents=True, exist_ok=True)
+
+        if include_registry:
+            routes_count = len(session.exec(select(Route.id)).all())
+            carriers_count = len(session.exec(select(Carrier.id)).all())
+            session.exec(delete(Route))
+            session.exec(delete(Carrier))
+            session.exec(delete(RegistrySyncLog))
+
+            reg_dir = target_files_dir / "registry"
+            if reg_dir.is_dir():
+                shutil.rmtree(reg_dir, ignore_errors=True)
+                reg_dir.mkdir(parents=True, exist_ok=True)
+
+            j_dir = target_files_dir / "journal"
+            if j_dir.is_dir():
+                shutil.rmtree(j_dir, ignore_errors=True)
+                j_dir.mkdir(parents=True, exist_ok=True)
+
+        session.commit()
+        return {
+            "status": "ok",
+            "include_registry": include_registry,
+            "deleted_runs": runs_count,
+            "deleted_cases": cases_count,
+            "deleted_routes": routes_count,
+            "deleted_carriers": carriers_count,
+        }
+
     @app.patch("/api/carriers/{carrier_id}")
     def update_carrier(
         carrier_id: int,
@@ -525,6 +690,7 @@ def create_app(
         ktu_files: list[UploadFile] = File(...),
         registry_file: UploadFile | None = File(default=None),
         journal_file: UploadFile | None = File(default=None),
+        use_saved_journal: bool = Form(default=True),
         period_label: str | None = Form(default=None),
         ktu_letters_json: str | None = Form(default=None),
         is_quarterly: bool | None = Form(default=None),
@@ -555,6 +721,11 @@ def create_app(
         saved_journal: Path | None = None
         if journal_file is not None and journal_file.filename:
             saved_journal = _save_upload_file(journal_file, run_dir, "journal.xlsx")
+            # Сохраняем Журнал в системе, чтобы при следующих проверках его можно было не загружать заново
+            _persist_saved_journal(saved_journal, journal_file.filename)
+        elif use_saved_journal and _saved_journal_path().is_file():
+            saved_journal = run_dir / "saved_journal.xlsx"
+            shutil.copy2(_saved_journal_path(), saved_journal)
 
         ktu_letters: list[dict[str, str]] | None = None
         if ktu_letters_json:
@@ -680,7 +851,7 @@ def create_app(
         run_b: int = Query(...),
         session: Session = Depends(_get_session),
     ) -> dict[str, Any]:
-        """Сравнивает два прогона (например, Q2 и Q3) — кто исправился после предостережения, а кто ухудшил показатели."""
+        """Сравнивает два прогона (например, Q2 и Q3) – кто исправился после предостережения, а кто ухудшил показатели."""
         try:
             return compare_runs(session, run_a, run_b)
         except ValueError as exc:

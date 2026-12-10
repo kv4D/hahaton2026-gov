@@ -1,6 +1,11 @@
 import hashlib
 import json
 import os
+import re
+import shutil
+import tempfile
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,6 +16,16 @@ from sqlmodel import Session, select
 from ..models import Carrier, RegistrySyncLog, Route, utcnow
 from .geo import ensure_route_geometry
 from .parser import ParsedRegistryRow, build_carrier_full_name, parse_registry_xlsx
+
+OFFICIAL_REGISTRY_PAGE_URL = os.getenv(
+    "OFFICIAL_REGISTRY_PAGE_URL",
+    "http://mintrans.krskstate.ru/transport/page8642",
+)
+OFFICIAL_REGISTRY_FILE_URL = os.getenv(
+    "OFFICIAL_REGISTRY_FILE_URL",
+    "http://mintrans.krskstate.ru/dat/File/29/reestr_mezhmun_marshrut_24.xlsx",
+)
+HTTP_USER_AGENT = "MintransKndAssistant/1.0 (+http://mintrans.krskstate.ru/transport/page8642)"
 
 
 @dataclass
@@ -102,7 +117,7 @@ def sync_registry_from_file(
         .order_by(RegistrySyncLog.id.desc())
     ).first()
 
-    # Если файл не изменился по SHA-256 и БД уже содержит маршруты — фиксируем unchanged без перезаписи
+    # Если файл не изменился по SHA-256 и БД уже содержит маршруты – фиксируем unchanged без перезаписи
     if (
         not force
         and existing_routes_count > 0
@@ -359,6 +374,99 @@ def bootstrap_registry_if_empty(
     if target is None or not target.is_file():
         return None
     return sync_registry_from_file(session, target, force=True)
+
+
+def discover_official_registry_url(
+    *,
+    page_url: str = OFFICIAL_REGISTRY_PAGE_URL,
+    fallback_file_url: str = OFFICIAL_REGISTRY_FILE_URL,
+    timeout: float = 15.0,
+) -> str:
+    """Находит актуальную ссылку на .xlsx Реестра на странице Минтранса, с fallback на прямой URL."""
+    try:
+        req = urllib.request.Request(page_url, headers={"User-Agent": HTTP_USER_AGENT})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_html = resp.read()
+        html = raw_html.decode("cp1251", errors="ignore")
+        # Ищем ссылку на reestr*.xlsx (в приоритете) или любой .xlsx на странице
+        for pattern in (
+            r'href=["\']([^"\']*reestr[^"\']*\.xlsx(?:\?[^"\']*)?)["\']',
+            r'href=["\']([^"\']*\.xlsx(?:\?[^"\']*)?)["\']',
+        ):
+            m = re.search(pattern, html, flags=re.IGNORECASE)
+            if m:
+                return urllib.parse.urljoin(page_url, m.group(1).strip())
+    except Exception:
+        pass
+    return fallback_file_url
+
+
+def download_official_registry(
+    dest_dir: Path,
+    *,
+    page_url: str = OFFICIAL_REGISTRY_PAGE_URL,
+    file_url: str = OFFICIAL_REGISTRY_FILE_URL,
+    timeout: float = 25.0,
+) -> tuple[Path, str]:
+    """Скачивает актуальный файл Реестра с сайта Минтранса, валидирует его и сохраняет в dest_dir."""
+    resolved_url = discover_official_registry_url(
+        page_url=page_url,
+        fallback_file_url=file_url,
+        timeout=min(timeout, 15.0),
+    )
+    req = urllib.request.Request(resolved_url, headers={"User-Agent": HTTP_USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read()
+
+    if not data.startswith(b"PK\x03\x04"):
+        raise ValueError(
+            f"По адресу {resolved_url} вернулся не Excel-файл (.xlsx)."
+        )
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = Path(tmp.name)
+
+    try:
+        # Проверяем, что файл реально разбирается нашим парсером до замены рабочего файла
+        parsed = parse_registry_xlsx(tmp_path, only_unregulated=True)
+        if not parsed:
+            raise ValueError(
+                "В скачанном файле Реестра не найдено ни одного маршрута по нерегулируемым тарифам."
+            )
+        target_path = dest_dir / "latest_registry.xlsx"
+        shutil.copy2(tmp_path, target_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    return target_path, resolved_url
+
+
+def sync_registry_from_official_url(
+    session: Session,
+    dest_dir: Path,
+    *,
+    force: bool = False,
+    page_url: str = OFFICIAL_REGISTRY_PAGE_URL,
+    file_url: str = OFFICIAL_REGISTRY_FILE_URL,
+    timeout: float = 25.0,
+) -> tuple[RegistrySyncResult, str]:
+    """Скачивает свежий Реестр с сайта Минтранса и синхронизирует его в БД (по SHA-256)."""
+    saved_path, resolved_url = download_official_registry(
+        dest_dir,
+        page_url=page_url,
+        file_url=file_url,
+        timeout=timeout,
+    )
+    fname = Path(urllib.parse.urlparse(resolved_url).path).name or "reestr_mezhmun_marshrut_24.xlsx"
+    res = sync_registry_from_file(
+        session,
+        saved_path,
+        force=force,
+        source_name=f"mintrans.krskstate.ru ({fname})",
+    )
+    return res, resolved_url
 
 
 def get_registry_snapshot(session: Session) -> dict[str, Any]:

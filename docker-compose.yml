@@ -8,7 +8,10 @@ services:
     environment:
       DATABASE_URL: sqlite:////app/storage/db/app.db
       FILES_DIR: /app/storage/files
+      REGISTRY_AUTO_SYNC_ONLINE: "1"
+      REGISTRY_SYNC_INTERVAL_SECONDS: "21600"
     volumes:
+      - ./backend/src:/app/src:ro
       - ./storage/database:/app/storage/db
       - ./storage/files:/app/storage/files
       - ./docs:/app/docs:ro

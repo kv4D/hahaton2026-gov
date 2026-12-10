@@ -65,7 +65,7 @@ export function RiskBadge({
   if (!level) {
     return (
       <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-md border border-[var(--border-hairline)] text-[var(--ink-muted)]">
-        —
+        –
       </span>
     );
   }
@@ -135,12 +135,12 @@ export function RouteStatusBadge({ status }: { status: RouteMapStatus }) {
 }
 
 export function fmtPct(val: number | null | undefined): string {
-  if (val === null || val === undefined) return "—";
+  if (val === null || val === undefined) return "–";
   return `${val.toFixed(1).replace(".", ",")}%`;
 }
 
 export function fmtDateRu(iso: string | null | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return "–";
   const parts = iso.slice(0, 10).split("-");
   if (parts.length !== 3) return iso;
   return `${parts[2]}.${parts[1]}.${parts[0]}`;

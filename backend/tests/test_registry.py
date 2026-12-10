@@ -128,7 +128,7 @@ class RegistrySyncTestCase(unittest.TestCase):
             boot2 = bootstrap_registry_if_empty(session, REGISTRY_FILE)
             self.assertIsNone(boot2)
 
-            # Теперь создаём квартальный прогон БЕЗ передачи registry_path — берётся актуальный Реестр из БД
+            # Теперь создаём квартальный прогон БЕЗ передачи registry_path – берётся актуальный Реестр из БД
             ingest = ingest_inspection_run(
                 session=session,
                 registry_path=None,

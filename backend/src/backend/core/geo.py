@@ -47,7 +47,7 @@ NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 HTTP_USER_AGENT = "MintransKND-Krasnoyarsk/1.0"
 
 # Верифицированные координаты (lat, lon) населённых пунктов Красноярского края.
-# Одноимённые сёла хранят СПИСОК кандидатов — алгоритм автоматически выбирает правильный по коридору маршрута!
+# Одноимённые сёла хранят СПИСОК кандидатов – алгоритм автоматически выбирает правильный по коридору маршрута!
 KRASNOYARSK_PLACES: dict[str, list[tuple[float, float]]] = {
     # Главные транспортные узлы Красноярска
     "красноярск": [(56.0153, 92.8932)],
@@ -253,7 +253,7 @@ def extract_forward_stops(stops_raw: str | None) -> list[str]:
     fwd = re.split(r"в\s+обратном\s+направлении\s*:", text, maxsplit=1, flags=re.IGNORECASE)[0]
     fwd = re.sub(r"в\s+прямом\s+направлении\s*:", "", fwd, flags=re.IGNORECASE)
     fwd = re.split(r"\n\s*\n\s*\n", fwd.strip())[0]
-    raw_items = re.split(r"\s+[–—-]\s+", re.sub(r"\s+", " ", fwd).strip())
+    raw_items = re.split(r"\s+[––-]\s+", re.sub(r"\s+", " ", fwd).strip())
     return [item.strip(" ;,.") for item in raw_items if item.strip(" ;,.")]
 
 
@@ -326,7 +326,7 @@ def _extract_anchor_terminals(
     allow_network: bool = False,
 ) -> list[dict[str, Any]]:
     """Извлекает якорные конечные (и явные промежуточные из названия) пункты маршрута."""
-    parts = [p.strip() for p in re.split(r"\s*[–—-]\s*", route_name or "") if p.strip()]
+    parts = [p.strip() for p in re.split(r"\s*[––-]\s*", route_name or "") if p.strip()]
     anchors: list[dict[str, Any]] = []
 
     first_stop_low = (stops[0] if stops else "").lower()
@@ -358,7 +358,7 @@ def _extract_anchor_terminals(
 
 
 def _extract_settlement_from_stop(stop: str) -> tuple[str, str] | None:
-    """Извлекает (подпись, нормализованный_ключ) только если остановка — реальный населённый пункт."""
+    """Извлекает (подпись, нормализованный_ключ) только если остановка – реальный населённый пункт."""
     if STOP_IGNORE_RE.search(stop):
         return None
     # Берём часть до первой скобки/двоеточия, чтобы не матчить пояснения в скобках
@@ -684,7 +684,7 @@ def _query_osrm_road(
     *,
     timeout: float = 12.0,
 ) -> tuple[list[list[float]], list[dict[str, Any]], float] | None:
-    """Строит маршрут по реальным автодорогам: сначала Valhalla (bus), при сбое — FOSSGIS OSRM."""
+    """Строит маршрут по реальным автодорогам: сначала Valhalla (bus), при сбое – FOSSGIS OSRM."""
     valhalla_res = _query_valhalla_bus_road(waypoints, timeout=timeout)
     if valhalla_res is not None:
         return valhalla_res
@@ -778,7 +778,7 @@ def build_verified_road_geometry(
     # 3. Запрашиваем реальную дорожную трассу через OSRM
     routed = _query_osrm_road(waypoints)
 
-    # 4. Авто-верификация километража против Реестра: если промежуточная точка дала сильный крюк —
+    # 4. Авто-верификация километража против Реестра: если промежуточная точка дала сильный крюк –
     # сравниваем с базовым маршрутом только по якорным терминалам и выбираем ближайший к length_km!
     anchors_only = [wp for wp in waypoints if wp.get("is_anchor")]
     if len(anchors_only) >= 2 and (
@@ -889,7 +889,7 @@ def ensure_route_geometry(
     ):
         return False
 
-    # Если сменился только ИП, но схема совпала со стартовым seed-кэшем — мгновенное попадание!
+    # Если сменился только ИП, но схема совпала со стартовым seed-кэшем – мгновенное попадание!
     geo = build_verified_road_geometry(
         route.route_name,
         route.stops_raw,

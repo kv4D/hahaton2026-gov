@@ -136,7 +136,7 @@ def audit_case(
     stats.checked_cases += 1
 
     if not case.task_number:
-        stats.warn(case_tag, "Не присвоен номер задания (task_number пуст — возможно, расписание ещё не сформировано)")
+        stats.warn(case_tag, "Не присвоен номер задания (task_number пуст – возможно, расписание ещё не сформировано)")
     if not case.approval_date or not case.inspection_date:
         stats.warn(case_tag, "Не заполнены даты утверждения/наблюдения (в бланке будут пустые подчёркивания)")
 
@@ -161,7 +161,7 @@ def audit_case(
         full_text = _docx_all_text(doc)
 
         if not _docx_has_media(task_docx_bytes):
-            stats.err(ctx, "Отсутствует герб (word/media/*) — похоже, сработал fallback вместо шаблона")
+            stats.err(ctx, "Отсутствует герб (word/media/*) – похоже, сработал fallback вместо шаблона")
         if len(doc.tables) < 2:
             stats.err(ctx, f"Ожидалось >=2 таблиц (шапка + Утверждаю), найдено {len(doc.tables)}")
         if carrier.inn not in full_text:
@@ -278,7 +278,7 @@ def audit_case(
         stats.err(ctx, f"Исключение при рендере PDF: {exc}")
 
     # ------------------------------------------------------------------
-    # 5. Предостережение (.docx и .pdf) — только при наличии нарушений
+    # 5. Предостережение (.docx и .pdf) – только при наличии нарушений
     # ------------------------------------------------------------------
     if case.has_violations:
         ctx = f"{case_tag} [Предостережение.docx]"
@@ -340,7 +340,7 @@ def audit_case(
             # Проверяем TBL[1] (рамка ЕРКНМ) и TBL[2] (подпись) на хвосты Коваля
             if len(wdoc.tables) >= 2:
                 erknm_box = wdoc.tables[1].cell(0, 0).text
-                # Если в шаблоне Коваля в рамке ЕРКНМ остался чужой учётный номер/дата — ловим!
+                # Если в шаблоне Коваля в рамке ЕРКНМ остался чужой учётный номер/дата – ловим!
                 if re.search(r"\d{2}\.\d{2}\.202\d", erknm_box) or re.search(r"\d{10,}", erknm_box):
                     stats.warn(ctx, f"В рамке ЕРКНМ (TBL[1]) обнаружены цифры/дата из шаблона: {erknm_box.strip()!r}")
 
@@ -372,7 +372,7 @@ def audit_run(
         .order_by(CarrierCase.journal_seq, CarrierCase.id)
     ).all()
     if not cases:
-        stats.warn(f"Run#{run.id} ({run.period_label})", "Прогон пустой (0 дел) — пропущен")
+        stats.warn(f"Run#{run.id} ({run.period_label})", "Прогон пустой (0 дел) – пропущен")
         return
 
     stats.checked_runs += 1

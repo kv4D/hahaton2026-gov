@@ -180,7 +180,7 @@ class ApiEndToEndTestCase(unittest.TestCase):
         self.assertEqual(upload_res["routes_total"], 56)
         self.assertEqual(upload_res["carriers_added"], 21)
 
-        # 2. Повторный sync по запросу — статус unchanged (по SHA-256)
+        # 2. Повторный sync по запросу – статус unchanged (по SHA-256)
         status, sync_res = self.client.request("POST", "/api/registry/sync")
         self.assertEqual(status, 200, sync_res)
         self.assertEqual(sync_res["status"], "unchanged")

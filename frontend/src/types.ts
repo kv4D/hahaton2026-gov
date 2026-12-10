@@ -338,6 +338,7 @@ export interface RunAnalytics {
     anomaly_score?: number;
     explanation: string;
   }>;
+  carriers_breakdown?: CarrierAnalyticsItem[];
   glonass_outage_candidates: Array<{
     day: number;
     affected_carriers: number;
@@ -380,6 +381,57 @@ export interface RunAnalytics {
       passengers: number;
     }>;
   };
+}
+
+export interface CarrierAnalyticsRoute {
+  route_number: string;
+  route_name: string;
+  planned_m1: number;
+  planned_m2: number;
+  planned_m3: number;
+  unfulfilled_m1: number;
+  unfulfilled_m2: number;
+  unfulfilled_m3: number;
+  planned_total: number;
+  unfulfilled_effective: number;
+  fail_pct: number;
+  glonass_days: string;
+  glonass_count: number;
+  full_day_miss_days: string;
+  delayed_trips_gt10m: number;
+  violation_b: boolean;
+  violation_v: boolean;
+  violation_d: boolean;
+  is_borderline: boolean;
+}
+
+export interface CarrierAnalyticsItem {
+  case_id: number;
+  task_number: string | null;
+  carrier_name: string;
+  inn: string;
+  routes_count: number;
+  has_violations: boolean;
+  violation_b_count: number;
+  violation_v_count: number;
+  violation_d_count: number;
+  needs_attention: boolean;
+  risk_score: number;
+  risk_level: RiskLevel;
+  planned_total: number;
+  unfulfilled_total: number;
+  weighted_fail_pct: number;
+  max_fail_pct: number;
+  max_glonass_days: number;
+  delayed_total: number;
+  ai_summary: string | null;
+  monthly_trend: Array<{
+    month_label: string;
+    planned: number;
+    unfulfilled: number;
+    fail_pct: number;
+  }>;
+  routes: CarrierAnalyticsRoute[];
 }
 
 export interface RunComparison {
@@ -466,6 +518,14 @@ export interface RegistryRouteItem {
   source_row: number | null;
 }
 
+export interface SavedJournalInfo {
+  exists: boolean;
+  filename: string | null;
+  entries_count: number;
+  last_seq: number;
+  next_task_number: string;
+}
+
 export interface RegistrySnapshot {
   summary: {
     carriers_total: number;
@@ -474,6 +534,7 @@ export interface RegistrySnapshot {
     routes_suspended: number;
     permits_expiring_180d: number;
   };
+  saved_journal?: SavedJournalInfo;
   last_sync: RegistrySyncLogItem | null;
   sync_history: RegistrySyncLogItem[];
   alerts: {

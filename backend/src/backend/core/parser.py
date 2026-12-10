@@ -310,7 +310,7 @@ def normalize_carrier_name(raw: str | None) -> str:
     text = re.sub(r"\([^)]*\)", " ", text)
     # Унифицируем кавычки и дефисы
     text = re.sub(r"[«»\"'„“”]", " ", text)
-    text = re.sub(r"\s*[-–—]\s*", "-", text)
+    text = re.sub(r"\s*[-––]\s*", "-", text)
     # Убираем хвостовые точки и лишнюю пунктуацию (сохраняя точки внутри инициалов)
     text = re.sub(r"[,;]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
