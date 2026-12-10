@@ -1287,6 +1287,11 @@ def create_app(
                 status_code=400,
                 detail=f"Неподдерживаемый doc_type для превью: {doc_type}. Доступны: {', '.join(renderers)}.",
             )
+        if doc_type == "warning_pdf" and not case.has_violations:
+            raise HTTPException(
+                status_code=409,
+                detail="Для данного перевозчика нарушения не выявлены — основания для объявления предостережения отсутствуют.",
+            )
         renderer, filename = entry
         pdf_bytes = renderer(session, case_id)
         return Response(
@@ -1340,6 +1345,11 @@ def create_app(
             raise HTTPException(
                 status_code=400,
                 detail=f"Неподдерживаемый doc_type: {doc_type}. Доступны: {', '.join(download_map)}.",
+            )
+        if doc_type in ("warning_docx", "warning_pdf") and not case.has_violations:
+            raise HTTPException(
+                status_code=409,
+                detail="Для данного перевозчика нарушения не выявлены — основания для объявления предостережения отсутствуют.",
             )
         renderer, media_type, filename = entry
         content = renderer(session, case_id)

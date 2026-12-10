@@ -647,6 +647,156 @@ def build_erknm_excerpt_text(
     return "\n".join(blocks)
 
 
+def _route_phrase_dative(routes: list[RouteAssessment]) -> str:
+    """Возвращает 'по маршруту регулярных перевозок' (ед. ч.) или 'по маршрутам регулярных перевозок' (мн. ч.)."""
+    return (
+        "по маршруту регулярных перевозок"
+        if len(routes) == 1
+        else "по маршрутам регулярных перевозок"
+    )
+
+
+def _route_phrase_prepositional(routes: list[RouteAssessment]) -> str:
+    """Возвращает 'на маршруте регулярных перевозок' (ед. ч.) или 'на маршрутах регулярных перевозок' (мн. ч.)."""
+    return (
+        "на маршруте регулярных перевозок"
+        if len(routes) == 1
+        else "на маршрутах регулярных перевозок"
+    )
+
+
+def _build_warning_official_clauses(
+    run: InspectionRun,
+    case: CarrierCase,
+    assessments: list[RouteAssessment],
+) -> tuple[list[str], list[str], list[str]]:
+    """Единый источник официальных формулировок Предостережения (п. 2 действия, п. 3 нормы, п. 4 меры).
+
+    Гарантирует 1-в-1 совпадение DOCX, PDF и текстовой выдержки:
+    - единственное/множественное число ('по маршруту' / 'по маршрутам');
+    - нумерация 1)/2)/3) только при 2+ типах нарушений (как в эталоне Минтранса);
+    - полное наименование Закона края № 3-502 в первом пункте норм и сбалансированные скобки.
+    """
+    quarter_ru = _quarter_label_ru(run)
+    month_prep = f"{MONTH_PREPOSITIONAL_RU.get(run.report_month, '')} {run.report_year} года"
+
+    b_routes = [a for a in assessments if a.violation_b]
+    v_routes = [a for a in assessments if a.violation_v]
+    d_routes = [a for a in assessments if a.violation_d]
+
+    num_groups = sum(1 for grp in (b_routes, v_routes, d_routes) if grp)
+    use_numbering = num_groups > 1
+
+    law_full_intro = (
+        "Закона Красноярского края от 16.03.2017 № 3-502 "
+        "«Об организации транспортного обслуживания населения в Красноярском крае» (далее – Закон края)"
+    )
+    law_full_only = (
+        "Закона Красноярского края от 16.03.2017 № 3-502 "
+        "«Об организации транспортного обслуживания населения в Красноярском крае»"
+    )
+
+    def _law_ref(group_idx: int) -> str:
+        if group_idx == 1:
+            return law_full_intro if num_groups > 1 else law_full_only
+        return "Закона края"
+
+    action_paragraphs: list[str] = []
+    norm_paragraphs: list[str] = []
+    measure_paragraphs: list[str] = []
+    item_idx = 1
+
+    if b_routes:
+        for i, a in enumerate(b_routes):
+            r_lbl = (
+                f"№ {a.route_number_snapshot} ({a.route_name_snapshot})"
+                if a.route_name_snapshot
+                else f"№ {a.route_number_snapshot}"
+            )
+            prefix = f"{item_idx}) " if (use_numbering and i == 0) else ""
+            action_paragraphs.append(
+                f"{prefix}За {quarter_ru} по маршруту регулярных перевозок {r_lbl} "
+                f"соотношение между количеством не выполненных в течение одного квартала рейсов "
+                f"({a.unfulfilled_effective}) и количеством рейсов, предусмотренных для выполнения "
+                f"в течение данного квартала установленным расписанием ({a.planned_total}), "
+                f"составило {_fmt_pct_ru(a.q_fail_pct)}."
+            )
+        norm_paragraphs.append(
+            "соблюдать максимально допустимое соотношение между количеством рейсов, не выполненных "
+            "в течение одного квартала, и количеством рейсов, предусмотренных для выполнения в течение "
+            "данного квартала установленным расписанием, составляющее 10 процентов (в случае, если контроль "
+            "за соблюдением расписания осуществляется с использованием региональной информационной системы "
+            f"навигации) (пп. «б» п. 1 ст. 12.3 {_law_ref(item_idx)})."
+        )
+        m_prefix = f"{item_idx}) " if use_numbering else ""
+        measure_paragraphs.append(
+            f"{m_prefix}Организовать выполнение рейсов {_route_phrase_dative(b_routes)} "
+            f"{_format_routes_inline(b_routes)} в соответствии с расписанием."
+        )
+        item_idx += 1
+
+    if v_routes:
+        for i, a in enumerate(v_routes):
+            days = ",".join(str(d) for d in parse_day_list(a.glonass_missing_days))
+            r_lbl = (
+                f"№ {a.route_number_snapshot} ({a.route_name_snapshot})"
+                if a.route_name_snapshot
+                else f"№ {a.route_number_snapshot}"
+            )
+            prefix = f"{item_idx}) " if (use_numbering and i == 0) else ""
+            action_paragraphs.append(
+                f"{prefix}В {month_prep} по маршруту регулярных перевозок {r_lbl} {days} числа "
+                f"не передавалась информация о месте нахождения транспортных средств, используемых "
+                f"для регулярных перевозок (о географической широте и долготе местоположения "
+                f"транспортного средства, его путевом угле и скорости движения, времени и дате "
+                f"фиксации местоположения транспортного средства) в краевое государственное казенное "
+                f"учреждение «Краевое транспортное управление»."
+            )
+        norm_paragraphs.append(
+            "передавать информацию о месте нахождения транспортных средств, используемых для регулярных "
+            "перевозок (о географической широте и долготе местоположения транспортного средства, его "
+            "путевом угле и скорости движения, времени и дате фиксации местоположения транспортного "
+            "средства), в региональную информационную систему навигации, при ее отсутствии - в краевое "
+            "государственное казенное учреждение «Краевое транспортное управление» "
+            f"(пп. «в» п. 1 ст. 12.3 {_law_ref(item_idx)})."
+        )
+        m_prefix = f"{item_idx}) " if use_numbering else ""
+        measure_paragraphs.append(
+            f"{m_prefix}На транспортных средствах, выполняющих перевозки {_route_phrase_dative(v_routes)} "
+            f"{_format_routes_inline(v_routes)}, обеспечить работоспособность навигационных блоков системы "
+            f"ГЛОНАСС (ГЛОНАСС/GPS) и передачу информации о месте нахождения транспортных средств "
+            f"(о географической широте и долготе местоположения транспортного средства, его путевом угле и "
+            f"скорости движения, времени и дате фиксации местоположения транспортного средства) в краевое "
+            f"государственное казенное учреждение «Краевое транспортное управление»."
+        )
+        item_idx += 1
+
+    if d_routes:
+        for i, a in enumerate(d_routes):
+            prefix = f"{item_idx}) " if (use_numbering and i == 0) else ""
+            action_paragraphs.append(
+                prefix
+                + (
+                    a.tariff_violation_text
+                    or f"По маршруту регулярных перевозок № {a.route_number_snapshot} нарушены форма или 15-дневный срок уведомления об изменении тарифа."
+                )
+            )
+        norm_paragraphs.append(
+            "представлять информацию об изменении тарифов на регулярные перевозки не позднее чем за "
+            "пятнадцать календарных дней до дня начала применения измененных тарифов по установленной "
+            f"уполномоченным органом форме (пп. «д» п. 1 ст. 12.3 {_law_ref(item_idx)})."
+        )
+        m_prefix = f"{item_idx}) " if use_numbering else ""
+        measure_paragraphs.append(
+            f"{m_prefix}В случае принятия решения об изменении тарифов {_route_phrase_prepositional(d_routes)} "
+            f"{_format_routes_inline(d_routes)} представлять информацию об изменении тарифов не позднее чем за "
+            f"пятнадцать календарных дней до дня начала применения измененных тарифов в министерство "
+            f"транспорта Красноярского края по установленной форме (Приказ № 83-9н)."
+        )
+
+    return action_paragraphs, norm_paragraphs, measure_paragraphs
+
+
 def _build_warning_sections(
     run: InspectionRun,
     case: CarrierCase,
@@ -679,7 +829,7 @@ def _build_warning_sections(
             )
         actions.append(" ".join(sentences))
         measures.append(
-            f"Организовать выполнение рейсов по маршрутам регулярных перевозок "
+            f"Организовать выполнение рейсов {_route_phrase_dative(b_routes)} "
             f"{_format_routes_inline(b_routes)} в соответствии с расписанием."
         )
         norms.append(
@@ -710,7 +860,7 @@ def _build_warning_sections(
             )
         actions.append(" ".join(sentences))
         measures.append(
-            f"На транспортных средствах, выполняющих перевозки по маршрутам регулярных перевозок "
+            f"На транспортных средствах, выполняющих перевозки {_route_phrase_dative(v_routes)} "
             f"{_format_routes_inline(v_routes)}, обеспечить работоспособность навигационных блоков "
             f"системы ГЛОНАСС (ГЛОНАСС/GPS) и передачу информации о месте нахождения транспортных "
             f"средств в краевое государственное казенное учреждение «Краевое транспортное управление»."
@@ -732,7 +882,7 @@ def _build_warning_sections(
         ]
         actions.append(" ".join(sentences))
         measures.append(
-            f"В случае принятия решения об изменении тарифов на маршрутах регулярных перевозок "
+            f"В случае принятия решения об изменении тарифов {_route_phrase_prepositional(d_routes)} "
             f"{_format_routes_inline(d_routes)} представлять информацию об изменении тарифов "
             f"не позднее чем за пятнадцать календарных дней до дня начала применения измененных "
             f"тарифов в министерство транспорта Красноярского края по установленной форме (Приказ № 83-9н)."
@@ -828,6 +978,7 @@ def _set_paragraph_runs(
 
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 TASK_RIGHT_TAB_POS_DXA = 9498
+WARNING_RIGHT_TAB_POS_DXA = 9355
 
 
 def _add_right_underline_tab(paragraph: Paragraph, pos_dxa: int = TASK_RIGHT_TAB_POS_DXA) -> None:
@@ -1251,13 +1402,44 @@ def render_task_pdf(session: Session, case_id: int) -> bytes:
     return _compile_typst(_build_task_typst_source(session, case_id))
 
 
-def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
-    """Компилирует PDF-свод «Сводные данные и Выдержка из сведений для Акта ЕРКНМ» через Typst."""
+def _build_act_excerpt_typst_source(session: Session, case_id: int) -> str:
+    """Собирает исходник Typst для PDF-свода «Сводные данные и Выдержка из сведений для Акта ЕРКНМ»."""
     run, case, carrier, assessments = _load_case_bundle(session, case_id)
     month_labels: list[str] = json.loads(run.month_labels_json or "[]")
-    m1_lbl = month_labels[0].split()[0] if len(month_labels) > 0 else "М1"
-    m2_lbl = month_labels[1].split()[0] if len(month_labels) > 1 else "М2"
-    m3_lbl = month_labels[2].split()[0] if len(month_labels) > 2 else "М3"
+    active_months = 3 if run.is_quarterly else max(1, min(3, len(month_labels)))
+    m_short = [
+        month_labels[i].split()[0] if i < len(month_labels) else f"М{i + 1}"
+        for i in range(active_months)
+    ]
+
+    if run.is_quarterly:
+        col_spec = "(auto, auto, auto, auto, auto, auto, 1fr, auto)"
+        header_cells = (
+            f"[*№ м-та*], [*{_typst_escape(m_short[0])}*], [*{_typst_escape(m_short[1])}*], "
+            f"[*{_typst_escape(m_short[2])}*], [*Итого*], [*Срыв %*], [*Нет ГЛОНАСС*], [*Вывод*],"
+        )
+        period_note = ""
+    elif active_months == 1:
+        col_spec = "(auto, auto, 1fr, auto)"
+        header_cells = (
+            f"[*№ м-та*], [*{_typst_escape(m_short[0])} (невып./план)*], [*Нет ГЛОНАСС*], [*Вывод*],"
+        )
+        period_note = (
+            "\n#v(0.1cm)\n#text(size: 9pt, style: \"italic\")"
+            "[Ежемесячное наблюдение: оценивается передача данных ГЛОНАСС (пп. «в» п. 1 ст. 12.3); "
+            "соотношение невыполненных рейсов (пп. «б») оценивается по итогам квартала.]\n"
+        )
+    else:
+        col_spec = "(auto, auto, auto, auto, 1fr, auto)"
+        header_cells = (
+            f"[*№ м-та*], [*{_typst_escape(m_short[0])}*], [*{_typst_escape(m_short[1])}*], "
+            "[*Итого*], [*Нет ГЛОНАСС*], [*Вывод*],"
+        )
+        period_note = (
+            "\n#v(0.1cm)\n#text(size: 9pt, style: \"italic\")"
+            "[Неполный квартал: соотношение невыполненных рейсов (пп. «б» п. 1 ст. 12.3) "
+            "оценивается по итогам полных 3 месяцев квартала.]\n"
+        )
 
     rows_typst: list[str] = []
     for a in assessments:
@@ -1272,16 +1454,33 @@ def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
         glonass = ",".join(str(d) for d in parse_day_list(a.glonass_missing_days)) or "–"
         excused = f" (-{a.excused_trips_hitl})" if a.excused_trips_hitl > 0 else ""
 
-        rows_typst.append(
-            f"  [{_typst_escape(a.route_number_snapshot)}], "
-            f"[{a.unfulfilled_m1}/{a.planned_m1}], "
-            f"[{a.unfulfilled_m2}/{a.planned_m2}], "
-            f"[{a.unfulfilled_m3}/{a.planned_m3}], "
-            f"[{a.unfulfilled_effective}{_typst_escape(excused)}/{a.planned_total}], "
-            f"[{_typst_escape(_fmt_pct_ru(a.q_fail_pct))}], "
-            f"[{_typst_escape(glonass)}], "
-            f"[*{_typst_escape(verdict)}*],"
-        )
+        if run.is_quarterly:
+            rows_typst.append(
+                f"  [{_typst_escape(a.route_number_snapshot)}], "
+                f"[{a.unfulfilled_m1}/{a.planned_m1}], "
+                f"[{a.unfulfilled_m2}/{a.planned_m2}], "
+                f"[{a.unfulfilled_m3}/{a.planned_m3}], "
+                f"[{a.unfulfilled_effective}{_typst_escape(excused)}/{a.planned_total}], "
+                f"[{_typst_escape(_fmt_pct_ru(a.q_fail_pct))}], "
+                f"[{_typst_escape(glonass)}], "
+                f"[*{_typst_escape(verdict)}*],"
+            )
+        elif active_months == 1:
+            rows_typst.append(
+                f"  [{_typst_escape(a.route_number_snapshot)}], "
+                f"[{a.unfulfilled_m1}/{a.planned_m1}], "
+                f"[{_typst_escape(glonass)}], "
+                f"[*{_typst_escape(verdict)}*],"
+            )
+        else:
+            rows_typst.append(
+                f"  [{_typst_escape(a.route_number_snapshot)}], "
+                f"[{a.unfulfilled_m1}/{a.planned_m1}], "
+                f"[{a.unfulfilled_m2}/{a.planned_m2}], "
+                f"[{a.unfulfilled_effective}{_typst_escape(excused)}/{a.planned_total}], "
+                f"[{_typst_escape(glonass)}], "
+                f"[*{_typst_escape(verdict)}*],"
+            )
 
     excerpt_text = build_erknm_excerpt_text(run, case, assessments)
     excerpt_typst = "\n\n".join(
@@ -1304,7 +1503,7 @@ def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
 {note_str}
 """
 
-    src = f"""
+    return f"""
 #set page(paper: "a4", margin: (top: 1.6cm, bottom: 1.6cm, left: 1.8cm, right: 1.5cm))
 #set text(font: "Times New Roman", size: 10.5pt, lang: "ru")
 
@@ -1321,15 +1520,15 @@ def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
 #v(0.25cm)
 *Детализация по маршрутам (невыполнено / план):*
 #table(
-  columns: (auto, auto, auto, auto, auto, auto, 1fr, auto),
+  columns: {col_spec},
   inset: 5pt,
   align: center,
   stroke: 0.5pt,
   fill: (x, y) => if y == 0 {{ luma(235) }},
-  [*№ м-та*], [*{_typst_escape(m1_lbl)}*], [*{_typst_escape(m2_lbl)}*], [*{_typst_escape(m3_lbl)}*], [*Итого*], [*Срыв %*], [*Нет ГЛОНАСС*], [*Вывод*],
+  {header_cells}
 {chr(10).join(rows_typst)}
 )
-
+{period_note}
 #v(0.25cm)
 *Итоговая формулировка для внесения в Акт ЕРКНМ и Журнал заданий:*
 #block(inset: 8pt, stroke: 0.5pt, radius: 3pt, width: 100%)[
@@ -1344,7 +1543,11 @@ def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
   [#align(right)[{_typst_escape(run.inspector_name)}]]
 )
 """
-    return _compile_typst(src)
+
+
+def render_act_excerpt_pdf(session: Session, case_id: int) -> bytes:
+    """Компилирует PDF-свод «Сводные данные и Выдержка из сведений для Акта ЕРКНМ» через Typst."""
+    return _compile_typst(_build_act_excerpt_typst_source(session, case_id))
 
 
 def render_act_excerpt_xlsx(session: Session, case_id: int) -> bytes:
@@ -1466,33 +1669,75 @@ def render_act_excerpt_xlsx(session: Session, case_id: int) -> bytes:
         ws1["A1"] = title_text
         ws1["A1"].font = bold
 
-    # --- Лист 2: Квартальный расчёт (сводка с живыми Excel-формулами) ---
-    ws2 = wb.create_sheet(title="Квартальный расчёт")
+    # --- Лист 2: Расчётный свод (квартальный с формулами для 3 мес. или ежемесячный без фиктивных колонок) ---
+    active_months = 3 if run.is_quarterly else max(1, min(3, len(month_labels)))
+    if run.is_quarterly:
+        ws2 = wb.create_sheet(title="Квартальный расчёт")
+        headers = [
+            "№ маршрута",
+            "Наименование маршрута",
+            f"План ({m1})",
+            f"Срывы ({m1})",
+            f"План ({m2})",
+            f"Срывы ({m2})",
+            f"План ({m3})",
+            f"Срывы ({m3})",
+            "Уважит. (HITL)",
+            "Итого план",
+            "Итого срывов",
+            "Доля срывов, %",
+            "Дни без ГЛОНАСС (отч. мес.)",
+        ]
+        widths = [13, 38, 12, 12, 12, 12, 12, 12, 14, 12, 13, 14, 24]
+        title_ws2 = f"Квартальный расчёт соблюдения ст. 12.3 Закона № 3-502 (Задание № {case.task_number or 'б/н'})"
+        subtitle_ws2 = f"Перевозчик: {_carrier_display_name(carrier)} | ИНН: {carrier.inn} | Период: {run.period_label}"
+    elif active_months == 1:
+        ws2 = wb.create_sheet(title="Ежемесячный свод")
+        headers = [
+            "№ маршрута",
+            "Наименование маршрута",
+            f"План ({m1})",
+            f"Срывы ({m1})",
+            f"Дни без ГЛОНАСС ({m1})",
+            "Вывод (пп. «в» / пп. «д»)",
+        ]
+        widths = [13, 42, 16, 16, 26, 22]
+        title_ws2 = f"Ежемесячный свод соблюдения ст. 12.3 Закона № 3-502 (Задание № {case.task_number or 'б/н'})"
+        subtitle_ws2 = (
+            f"Перевозчик: {_carrier_display_name(carrier)} | ИНН: {carrier.inn} | "
+            f"Период: {run.period_label} (пп. «б» оценивается по итогам квартала)"
+        )
+    else:
+        ws2 = wb.create_sheet(title="Свод за период")
+        headers = [
+            "№ маршрута",
+            "Наименование маршрута",
+            f"План ({m1})",
+            f"Срывы ({m1})",
+            f"План ({m2})",
+            f"Срывы ({m2})",
+            "Итого план",
+            "Итого срывов",
+            "Дни без ГЛОНАСС (отч. мес.)",
+            "Вывод (пп. «в» / пп. «д»)",
+        ]
+        widths = [13, 40, 14, 14, 14, 14, 13, 14, 26, 22]
+        title_ws2 = f"Свод соблюдения ст. 12.3 Закона № 3-502 (Задание № {case.task_number or 'б/н'})"
+        subtitle_ws2 = (
+            f"Перевозчик: {_carrier_display_name(carrier)} | ИНН: {carrier.inn} | "
+            f"Период: {run.period_label} (пп. «б» оценивается по итогам квартала)"
+        )
 
-    ws2.merge_cells("A1:M1")
-    ws2["A1"] = f"Квартальный расчёт соблюдения ст. 12.3 Закона № 3-502 (Задание № {case.task_number or 'б/н'})"
+    last_col_letter = get_column_letter(len(headers))
+    ws2.merge_cells(f"A1:{last_col_letter}1")
+    ws2["A1"] = title_ws2
     ws2["A1"].font = Font(name="Times New Roman", size=12, bold=True)
     ws2["A1"].alignment = Alignment(horizontal="center")
 
-    ws2.merge_cells("A2:M2")
-    ws2["A2"] = f"Перевозчик: {_carrier_display_name(carrier)} | ИНН: {carrier.inn} | Период: {run.period_label}"
+    ws2.merge_cells(f"A2:{last_col_letter}2")
+    ws2["A2"] = subtitle_ws2
     ws2["A2"].font = bold
 
-    headers = [
-        "№ маршрута",
-        "Наименование маршрута",
-        f"План ({m1})",
-        f"Срывы ({m1})",
-        f"План ({m2})",
-        f"Срывы ({m2})",
-        f"План ({m3})",
-        f"Срывы ({m3})",
-        "Уважит. (HITL)",
-        "Итого план",
-        "Итого срывов",
-        "Доля срывов, %",
-        "Дни без ГЛОНАСС (отч. мес.)",
-    ]
     for col_idx, text in enumerate(headers, start=1):
         cell = ws2.cell(4, col_idx, text)
         cell.font = bold
@@ -1501,31 +1746,65 @@ def render_act_excerpt_xlsx(session: Session, case_id: int) -> bytes:
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     for idx, a in enumerate(assessments, start=5):
-        ws2.cell(idx, 1, a.route_number_snapshot)
-        ws2.cell(idx, 2, a.route_name_snapshot or "")
-        ws2.cell(idx, 3, a.planned_m1)
-        ws2.cell(idx, 4, a.unfulfilled_m1)
-        ws2.cell(idx, 5, a.planned_m2)
-        ws2.cell(idx, 6, a.unfulfilled_m2)
-        ws2.cell(idx, 7, a.planned_m3)
-        ws2.cell(idx, 8, a.unfulfilled_m3)
-        ws2.cell(idx, 9, a.excused_trips_hitl)
-        ws2.cell(idx, 10, f"=C{idx}+E{idx}+G{idx}")
-        ws2.cell(idx, 11, f"=MAX(0,D{idx}+F{idx}+H{idx}-I{idx})")
-        ws2.cell(idx, 12, f"=IF(J{idx}>0,ROUND(K{idx}/J{idx}*100,1),0)")
-        ws2.cell(idx, 13, ",".join(str(d) for d in parse_day_list(a.glonass_missing_days)))
+        glonass_str = ",".join(str(d) for d in parse_day_list(a.glonass_missing_days))
+        status_parts: list[str] = []
+        if a.violation_b:
+            status_parts.append("пп. «б»")
+        if a.violation_v:
+            status_parts.append("пп. «в»")
+        if a.violation_d:
+            status_parts.append("пп. «д»")
+        verdict = ", ".join(status_parts) if status_parts else "Норма"
+
+        if run.is_quarterly:
+            row_vals = [
+                a.route_number_snapshot,
+                a.route_name_snapshot or "",
+                a.planned_m1,
+                a.unfulfilled_m1,
+                a.planned_m2,
+                a.unfulfilled_m2,
+                a.planned_m3,
+                a.unfulfilled_m3,
+                a.excused_trips_hitl,
+                f"=C{idx}+E{idx}+G{idx}",
+                f"=MAX(0,D{idx}+F{idx}+H{idx}-I{idx})",
+                f"=IF(J{idx}>0,ROUND(K{idx}/J{idx}*100,1),0)",
+                glonass_str,
+            ]
+        elif active_months == 1:
+            row_vals = [
+                a.route_number_snapshot,
+                a.route_name_snapshot or "",
+                a.planned_m1,
+                a.unfulfilled_m1,
+                glonass_str,
+                verdict,
+            ]
+        else:
+            row_vals = [
+                a.route_number_snapshot,
+                a.route_name_snapshot or "",
+                a.planned_m1,
+                a.unfulfilled_m1,
+                a.planned_m2,
+                a.unfulfilled_m2,
+                f"=C{idx}+E{idx}",
+                f"=D{idx}+F{idx}",
+                glonass_str,
+                verdict,
+            ]
 
         row_has_viol = a.violation_b or a.violation_v or a.violation_d
-        for col_idx in range(1, 14):
-            c = ws2.cell(idx, col_idx)
+        for col_idx, val in enumerate(row_vals, start=1):
+            c = ws2.cell(idx, col_idx, val)
             c.font = regular
             c.border = border
-            if 3 <= col_idx <= 12:
+            if col_idx >= 3 or col_idx == 1:
                 c.alignment = Alignment(horizontal="center")
             if row_has_viol:
                 c.fill = violation_fill
 
-    widths = [13, 38, 12, 12, 12, 12, 12, 12, 14, 12, 13, 14, 24]
     for idx, w in enumerate(widths, start=1):
         ws2.column_dimensions[get_column_letter(idx)].width = w
 
@@ -1666,105 +1945,10 @@ def render_run_summary_docx(
 def render_warning_docx(session: Session, case_id: int) -> bytes:
     """Генерирует проект Предостережения (.docx) 1-в-1 на основе официального бланка Минтранса с гербом и рамкой ЕРКНМ."""
     run, case, carrier, assessments = _load_case_bundle(session, case_id)
-    quarter_ru = _quarter_label_ru(run)
-    month_prep = f"{MONTH_PREPOSITIONAL_RU.get(run.report_month, '')} {run.report_year} года"
-
-    b_routes = [a for a in assessments if a.violation_b]
-    v_routes = [a for a in assessments if a.violation_v]
-    d_routes = [a for a in assessments if a.violation_d]
-
     carrier_str = _format_official_carrier_clause(carrier)
-
-    # Собираем абзацы действий (п. 2), норм (п. 3) и мер (п. 4) строго в формулировках официального бланка
-    action_paragraphs: list[str] = []
-    norm_paragraphs: list[str] = []
-    measure_paragraphs: list[str] = []
-    item_idx = 1
-
-    if b_routes:
-        for i, a in enumerate(b_routes):
-            r_lbl = (
-                f"№ {a.route_number_snapshot} ({a.route_name_snapshot})"
-                if a.route_name_snapshot
-                else f"№ {a.route_number_snapshot}"
-            )
-            prefix = f"{item_idx}) " if i == 0 else ""
-            action_paragraphs.append(
-                f"{prefix}За {quarter_ru} по маршруту регулярных перевозок {r_lbl} "
-                f"соотношение между количеством не выполненных в течение одного квартала рейсов "
-                f"({a.unfulfilled_effective}) и количеством рейсов, предусмотренных для выполнения "
-                f"в течение данного квартала установленным расписанием ({a.planned_total}), "
-                f"составило {_fmt_pct_ru(a.q_fail_pct)}."
-            )
-        norm_paragraphs.append(
-            "соблюдать максимально допустимое соотношение между количеством рейсов, не выполненных "
-            "в течение одного квартала, и количеством рейсов, предусмотренных для выполнения в течение "
-            "данного квартала установленным расписанием, составляющее 10 процентов (в случае, если контроль "
-            "за соблюдением расписания осуществляется с использованием региональной информационной системы "
-            "навигации) (пп. «б» п. 1 ст. 12.3 Закона Красноярского края от 16.03.2017 № 3-502 "
-            "«Об организации транспортного обслуживания населения в Красноярском крае» (далее – Закон края)."
-        )
-        measure_paragraphs.append(
-            f"{item_idx}) Организовать выполнение рейсов по маршрутам регулярных перевозок "
-            f"{_format_routes_inline(b_routes)} в соответствии с расписанием."
-        )
-        item_idx += 1
-
-    if v_routes:
-        for i, a in enumerate(v_routes):
-            days = ",".join(str(d) for d in parse_day_list(a.glonass_missing_days))
-            r_lbl = (
-                f"№ {a.route_number_snapshot} ({a.route_name_snapshot})"
-                if a.route_name_snapshot
-                else f"№ {a.route_number_snapshot}"
-            )
-            prefix = f"{item_idx}) " if i == 0 else ""
-            action_paragraphs.append(
-                f"{prefix}В {month_prep} по маршруту регулярных перевозок {r_lbl} {days} числа "
-                f"не передавалась информация о месте нахождения транспортных средств, используемых "
-                f"для регулярных перевозок (о географической широте и долготе местоположения "
-                f"транспортного средства, его путевом угле и скорости движения, времени и дате "
-                f"фиксации местоположения транспортного средства) в краевое государственное казенное "
-                f"учреждение «Краевое транспортное управление»."
-            )
-        norm_paragraphs.append(
-            "передавать информацию о месте нахождения транспортных средств, используемых для регулярных "
-            "перевозок (о географической широте и долготе местоположения транспортного средства, его "
-            "путевом угле и скорости движения, времени и дате фиксации местоположения транспортного "
-            "средства), в региональную информационную систему навигации, при ее отсутствии - в краевое "
-            "государственное казенное учреждение «Краевое транспортное управление» "
-            "(пп. «в» п. 1 ст. 12.3 Закона края)."
-        )
-        measure_paragraphs.append(
-            f"{item_idx}) На транспортных средствах, выполняющих перевозки по маршрутам регулярных перевозок "
-            f"{_format_routes_inline(v_routes)}, обеспечить работоспособность навигационных блоков системы "
-            f"ГЛОНАСС (ГЛОНАСС/GPS) и передачу информации о месте нахождения транспортных средств "
-            f"(о географической широте и долготе местоположения транспортного средства, его путевом угле и "
-            f"скорости движения, времени и дате фиксации местоположения транспортного средства) в краевое "
-            f"государственное казенное учреждение «Краевое транспортное управление»."
-        )
-        item_idx += 1
-
-    if d_routes:
-        for i, a in enumerate(d_routes):
-            prefix = f"{item_idx}) " if i == 0 else ""
-            action_paragraphs.append(
-                prefix
-                + (
-                    a.tariff_violation_text
-                    or f"По маршруту регулярных перевозок № {a.route_number_snapshot} нарушены форма или 15-дневный срок уведомления об изменении тарифа."
-                )
-            )
-        norm_paragraphs.append(
-            "представлять информацию об изменении тарифов на регулярные перевозки не позднее чем за "
-            "пятнадцать календарных дней до дня начала применения измененных тарифов по установленной "
-            "уполномоченным органом форме (пп. «д» п. 1 ст. 12.3 Закона края)."
-        )
-        measure_paragraphs.append(
-            f"{item_idx}) При изменении тарифов по маршрутам регулярных перевозок "
-            f"{_format_routes_inline(d_routes)} представлять уведомление не позднее чем за 15 календарных "
-            f"дней до начала применения тарифов по установленной форме (Приказ № 83-9н)."
-        )
+    action_paragraphs, norm_paragraphs, measure_paragraphs = _build_warning_official_clauses(
+        run, case, assessments
+    )
 
     if not action_paragraphs:
         action_paragraphs.append("Нарушения обязательных требований не выявлены.")
@@ -1775,7 +1959,7 @@ def render_warning_docx(session: Session, case_id: int) -> bytes:
         doc = Document(WARNING_TEMPLATE_PATH)
         paras = doc.paragraphs
 
-        # P[02]: от «__» ______ 20__ № ____
+        # P[02]: от «__» ______ 20__ г. № ____
         w_date = case.warning_date or case.inspection_date
         if w_date:
             date_segs: list[tuple[str, float, bool, bool]] = [
@@ -1796,33 +1980,53 @@ def render_warning_docx(session: Session, case_id: int) -> bytes:
                 ("            ", 12.0, False, True),
                 (" 20", 12.0, False, False),
                 ("   ", 12.0, False, True),
-                (" № ", 12.0, False, False),
+                (" г. № ", 12.0, False, False),
                 (case.warning_number or "        ", 12.0, False, True),
             ]
         _set_paragraph_runs(paras[2], date_segs)
 
-        # P[05]: 1. Контролируемое лицо
+        # P[05]: 1. Контролируемое лицо (непрерывное подчёркивание до правого края)
+        _add_right_underline_tab(paras[5], WARNING_RIGHT_TAB_POS_DXA)
         _set_paragraph_runs(
             paras[5],
-            [("1. ", 12.0, False, False), (f"{carrier_str}   ", 12.0, False, True)],
+            [("1. ", 12.0, False, False), (f"{carrier_str}\t", 12.0, False, True)],
         )
 
-        # P[10..12]: действия (в шаблоне Коваля 3 абзаца: 10, 11, 12)
+        # P[07]: 2. При осуществлении ... (чистим старые табы и тянем подчёркивание ровно до края)
+        _add_right_underline_tab(paras[7], WARNING_RIGHT_TAB_POS_DXA)
+        _set_paragraph_runs(
+            paras[7],
+            [
+                ("2. При осуществлении ", 12.0, False, False),
+                (
+                    "регионального государственного контроля (надзора) на автомобильном транспорте, "
+                    "городском наземном электрическом транспорте и в дорожном хозяйстве\t",
+                    12.0,
+                    False,
+                    True,
+                ),
+            ],
+        )
+
+        # Официальные поясняющие подсказки (отдельными абзацами 10pt без подчёркивания, как в бланке)
+        hint_style_p = paras[6]
         hint_actions = (
-            "   (приводится описание, включая адрес (место) (при наличии), действий (бездействия), "
+            "(приводится описание, включая адрес (место) (при наличии), действий (бездействия), "
             "организации, ее должностных лиц и (или) работников, индивидуального предпринимателя и (или) "
             "его работников, которые могут привести/приводят к нарушениям обязательных требований)"
         )
-        # P[14..15]: нормы (в шаблоне 2 абзаца: 14, 15)
         hint_norms = (
-            "  (указываются обязательные требования, нормативные правовые акты, включая их "
+            "(указываются обязательные требования, нормативные правовые акты, включая их "
             "структурные единицы, предусматривающие указанные требования)"
         )
-        # P[20..21]: меры (в шаблоне 2 абзаца: 20, 21)
         hint_measures = (
-            "   (указываются меры, которые необходимо принять контролируемому лицу для обеспечения "
+            "(указываются меры, которые необходимо принять контролируемому лицу для обеспечения "
             "соблюдения обязательных требований, а также при необходимости сроки их принятия "
             "(не может быть указано требование о предоставлении контролируемым лицом сведений и документов))"
+        )
+        hint_objection = (
+            "(указывается положение о виде контроля, которым установлен порядок подачи и "
+            "рассмотрения возражения в отношении предостережения)"
         )
 
         # Фиксируем ссылки на опорные абзацы до модификации дерева
@@ -1831,47 +2035,60 @@ def render_warning_docx(session: Session, case_id: int) -> bytes:
         p_meas_anchor, p_meas_extra = paras[20], paras[21]
         p_objection = paras[22]
 
-        # Заполняем блок 2 (действия)
+        # Заполняем блок 2 (действия) + отдельный абзац подсказки
         _remove_paragraph(p_act_extra2)
         _remove_paragraph(p_act_extra1)
         last_ref = p_act_anchor
         for idx, text in enumerate(action_paragraphs):
-            is_last = idx == len(action_paragraphs) - 1
-            segs = [(f"{text}  ", 12.0, False, True)]
-            if is_last:
-                segs.append((hint_actions, 10.0, False, False))
+            segs = [(f"{text}\t", 12.0, False, True)]
             if idx == 0:
+                _add_right_underline_tab(p_act_anchor, WARNING_RIGHT_TAB_POS_DXA)
                 _set_paragraph_runs(p_act_anchor, segs)
             else:
-                last_ref = _insert_paragraph_after(last_ref, segs)
+                last_ref = _insert_paragraph_after(last_ref, segs, style_source=p_act_anchor)
+                _add_right_underline_tab(last_ref, WARNING_RIGHT_TAB_POS_DXA)
+        _insert_paragraph_after(
+            last_ref,
+            [(hint_actions, 10.0, False, False)],
+            style_source=hint_style_p,
+        )
 
-        # Заполняем блок 3 (нормы)
+        # Заполняем блок 3 (нормы) + отдельный абзац подсказки
         _remove_paragraph(p_norm_extra)
         last_ref = p_norm_anchor
         for idx, text in enumerate(norm_paragraphs):
-            is_last = idx == len(norm_paragraphs) - 1
-            segs = [(f"{text} ", 12.0, False, True)]
-            if is_last:
-                segs.append((hint_norms, 10.0, False, False))
+            segs = [(f"{text}\t", 12.0, False, True)]
             if idx == 0:
+                _add_right_underline_tab(p_norm_anchor, WARNING_RIGHT_TAB_POS_DXA)
                 _set_paragraph_runs(p_norm_anchor, segs)
             else:
-                last_ref = _insert_paragraph_after(last_ref, segs)
+                last_ref = _insert_paragraph_after(last_ref, segs, style_source=p_norm_anchor)
+                _add_right_underline_tab(last_ref, WARNING_RIGHT_TAB_POS_DXA)
+        _insert_paragraph_after(
+            last_ref,
+            [(hint_norms, 10.0, False, False)],
+            style_source=hint_style_p,
+        )
 
-        # Заполняем блок 4 (меры)
+        # Заполняем блок 4 (меры) + отдельный абзац подсказки
         _remove_paragraph(p_meas_extra)
         last_ref = p_meas_anchor
         for idx, text in enumerate(measure_paragraphs):
-            is_last = idx == len(measure_paragraphs) - 1
-            segs = [(f"{text}  ", 12.0, False, True)]
-            if is_last:
-                segs.append((hint_measures, 10.0, False, False))
+            segs = [(f"{text}\t", 12.0, False, True)]
             if idx == 0:
+                _add_right_underline_tab(p_meas_anchor, WARNING_RIGHT_TAB_POS_DXA)
                 _set_paragraph_runs(p_meas_anchor, segs)
             else:
-                last_ref = _insert_paragraph_after(last_ref, segs)
+                last_ref = _insert_paragraph_after(last_ref, segs, style_source=p_meas_anchor)
+                _add_right_underline_tab(last_ref, WARNING_RIGHT_TAB_POS_DXA)
+        _insert_paragraph_after(
+            last_ref,
+            [(hint_measures, 10.0, False, False)],
+            style_source=hint_style_p,
+        )
 
-        # P[22]: пункт 5 (возражение по 911-П)
+        # P[22]: пункт 5 (возражение по 911-П) + отдельный абзац подсказки
+        _add_right_underline_tab(p_objection, WARNING_RIGHT_TAB_POS_DXA)
         _set_paragraph_runs(
             p_objection,
             [
@@ -1880,20 +2097,59 @@ def render_warning_docx(session: Session, case_id: int) -> bytes:
                     "п. 3.4 раздела 3 Положения о региональном государственном контроле (надзоре) "
                     "на автомобильном транспорте, городском наземном электрическом транспорте и в "
                     "дорожном хозяйстве, утвержденного постановлением Правительства Красноярского края "
-                    "от 21.12.2021 № 911-П   ",
+                    "от 21.12.2021 № 911-П\t",
                     12.0,
                     False,
                     True,
                 ),
-                (
-                    "(указывается положение о виде контроля, которым установлен порядок подачи и "
-                    "рассмотрения возражения в отношении предостережения)",
-                    10.0,
-                    False,
-                    False,
-                ),
             ],
         )
+        _insert_paragraph_after(
+            p_objection,
+            [(hint_objection, 10.0, False, False)],
+            style_source=hint_style_p,
+        )
+
+        # Заполняем нижнюю таблицу подписей T2 (утверждающий руководитель + исполнитель)
+        if len(doc.tables) >= 3:
+            sig_table = doc.tables[2]
+            if len(sig_table.rows) >= 2 and len(sig_table.columns) >= 2:
+                # R0C0: руководитель (утверждающий)
+                approver_cell = sig_table.rows[0].cells[0]
+                ap0 = approver_cell.paragraphs[0]
+                _add_right_underline_tab(ap0, 6250)
+                _set_paragraph_runs(
+                    ap0,
+                    [(f"{run.approver_title} {run.approver_name}\t", 12.0, False, True)],
+                )
+                approver_hint = (
+                    "(должность, фамилия, имя, отчество (при наличии) министра (заместителя министра) "
+                    "транспорта Красноярского края, уполномоченного в соответствии с положением о "
+                    "региональном государственном контроле (надзоре) на принятие решений об объявлении предостережения)"
+                )
+                if len(approver_cell.paragraphs) >= 2:
+                    _set_paragraph_runs(approver_cell.paragraphs[1], [(approver_hint, 10.0, False, False)])
+                else:
+                    _insert_paragraph_after(ap0, [(approver_hint, 10.0, False, False)], style_source=hint_style_p)
+
+                # R0C1: линия подписи + (подпись)
+                sign_cell = sig_table.rows[0].cells[1]
+                sp0 = sign_cell.paragraphs[0]
+                sp0.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                _add_right_underline_tab(sp0, 2780)
+                _set_paragraph_runs(
+                    sp0,
+                    [("\t", 12.0, False, True), ("\n(подпись)", 10.0, False, False)],
+                )
+
+                # R1C0 (объединённая): исполнитель
+                exec_cell = sig_table.rows[1].cells[0]
+                ep0 = exec_cell.paragraphs[0]
+                _add_right_underline_tab(ep0, 9260)
+                _set_paragraph_runs(
+                    ep0,
+                    [(f"{run.inspector_name}, {run.inspector_title}\t", 12.0, False, True)],
+                )
 
         buf = io.BytesIO()
         doc.save(buf)
@@ -1910,94 +2166,89 @@ def render_warning_docx(session: Session, case_id: int) -> bytes:
     return buf.getvalue()
 
 
-def render_warning_pdf(session: Session, case_id: int) -> bytes:
-    """Компилирует PDF-превью Предостережения 1-в-1 по официальному бланку Минтранса с гербом и рамкой ЕРКНМ."""
+def _build_warning_typst_source(session: Session, case_id: int) -> str:
+    """Собирает исходник Typst для PDF-превью Предостережения 1-в-1 по официальному бланку Минтранса."""
     run, case, carrier, assessments = _load_case_bundle(session, case_id)
-    actions, measures, norms = _build_warning_sections(run, case, assessments)
-
     carrier_str = _format_official_carrier_clause(carrier)
+    action_paragraphs, norm_paragraphs, measure_paragraphs = _build_warning_official_clauses(
+        run, case, assessments
+    )
+
+    if not action_paragraphs:
+        action_paragraphs = ["Нарушения обязательных требований не выявлены."]
+        norm_paragraphs = ["Нарушения обязательных требований не выявлены."]
+        measure_paragraphs = ["Принятие профилактических мер не требуется."]
 
     w_date = case.warning_date or case.inspection_date
     if w_date:
         date_typst = (
             f"от «#underline[{w_date.day:02d}]» "
             f"#underline[{_typst_escape(MONTH_GENITIVE_RU[w_date.month])}] "
-            f"#underline[{w_date.year}] г. № #underline[{_typst_escape(case.warning_number or '        ')}]"
+            f"#underline[{w_date.year}] г. № #underline[{_typst_escape(case.warning_number or '\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0')}]"
         )
     else:
-        date_typst = f"от «#underline[    ]» #underline[            ] 20#underline[   ] № #underline[{_typst_escape(case.warning_number or '        ')}]"
+        date_typst = (
+            "от «#underline[\u00a0\u00a0\u00a0\u00a0]» "
+            "#underline[\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0] "
+            "20#underline[\u00a0\u00a0\u00a0] г. № "
+            f"#underline[{_typst_escape(case.warning_number or '\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0')}]"
+        )
 
     actions_typst = "\n\n".join(
-        f"#underline[{idx}) {_typst_escape(x)}]" for idx, x in enumerate(actions, start=1)
-    ) or "#underline[Нарушения обязательных требований не выявлены.]"
-
+        f"#underline[{_typst_escape(x)}]" for x in action_paragraphs
+    )
     norms_typst = "\n\n".join(
-        f"#underline[{_typst_escape(body)} ({_typst_escape(title)})]" for title, body in norms
-    ) or "#underline[Нарушения обязательных требований не выявлены.]"
-
+        f"#underline[{_typst_escape(x)}]" for x in norm_paragraphs
+    )
     measures_typst = "\n\n".join(
-        f"#underline[{idx}) {_typst_escape(x)}]" for idx, x in enumerate(measures, start=1)
-    ) or "#underline[Принятие профилактических мер не требуется.]"
+        f"#underline[{_typst_escape(x)}]" for x in measure_paragraphs
+    )
 
-    coat = '#image("coat_of_arms.jpg", width: 1.45cm)' if COAT_OF_ARMS_PATH.is_file() else ""
+    header_block = _typst_mintrans_header()
 
-    src = f"""
+    return f"""
 #set page(paper: "a4", margin: (top: 1.5cm, bottom: 1.5cm, left: 2.5cm, right: 1.5cm))
 #set text(font: "Times New Roman", size: 11.5pt, lang: "ru")
 #set par(justify: true, leading: 0.56em)
 
-#grid(
-  columns: (7.8cm, 1fr),
-  align: (center, right),
-  [
-    {coat}
-    #v(0.08cm)
-    #text(size: 10pt, weight: "bold")[МИНИСТЕРСТВО ТРАНСПОРТА\\ КРАСНОЯРСКОГО КРАЯ] \\
-    #v(0.08cm)
-    #text(size: 7.5pt)[
-      Мира пр-кт, д. 10, г. Красноярск, 660049 \\
-      Телефон: (391) 263-55-00, факс: (391) 263-55-15 \\
-      E-mail: info\\@mintrans24.ru \\
-      ОКПО 48155481, ОГРН 1082468036679 \\
-      ИНН/КПП 2466213301/246601001
-    ]
-  ],
-  [
-    #v(0.8cm)
-    #box(stroke: 0.6pt, inset: 6pt, width: 6.2cm)[
-      #align(center)[
-        #text(size: 8.5pt)[
-          Место нанесения двухмерного штрихового кода (QR-кода), обеспечивающего переход на страницу в информационно-телекоммуникационной сети «Интернет», содержащую запись о предостережении в ЕРКНМ
-        ]
-      ]
-    ]
-  ]
-)
-#v(0.15cm)
-#line(length: 100%, stroke: 0.6pt)
+{header_block}
 
 #v(0.2cm)
 #align(center)[
-  #text(size: 12pt, weight: "bold")[Предостережение о недопустимости нарушения обязательных требований] \\
-  #v(0.1cm)
+  #text(size: 12pt, weight: "bold")[Предостережение] \\
+  #text(size: 12pt, weight: "bold")[о недопустимости нарушения обязательных требований] \\
+  #v(0.08cm)
   {date_typst}
 ]
 
+#v(0.15cm)
+#box(stroke: 0.6pt, inset: 6pt, width: 100%)[
+  #text(size: 9.5pt)[
+    Отметка о размещении (дата и учетный номер) сведений о предостережении в едином реестре контрольных (надзорных) мероприятий
+  ]
+]
+
 #v(0.2cm)
-1. #underline[{_typst_escape(carrier_str)}] \\
-#text(size: 8.5pt)[(указывается фамилия, имя, отчество (при наличии) гражданина или наименование организации (в родительном падеже), их индивидуальные номера налогоплательщика, адрес места нахождения/регистрации)]
+1\\. #underline[{_typst_escape(carrier_str)}]
+#par(justify: true)[#text(size: 9pt)[(указываются фамилия, имя, отчество (при наличии) гражданина или наименование организации, их индивидуальные номера налогоплательщика, адрес организации (ее филиалов, представительств, обособленных структурных подразделений), в отношении которого объявляется предостережение)]]
 
-2. В министерство транспорта Красноярского края (далее – Министерство) поступили сведения о готовящихся нарушениях обязательных требований или признаках нарушений обязательных требований, а именно:
+#v(0.12cm)
+2\\. При осуществлении #underline[регионального государственного контроля (надзора) на автомобильном транспорте, городском наземном электрическом транспорте и в дорожном хозяйстве]
+#par(justify: true)[#text(size: 9pt)[(указывается наименование вида государственного контроля (надзора))]]
 
-{actions_typst} \\
-#text(size: 8.5pt)[(приводится описание действий (бездействия), которые могут привести/приводят к нарушениям обязательных требований)]
+поступили сведения о следующих действиях (бездействии):
 
-3. Указанные действия (бездействие) могут привести/приводят к нарушениям следующих обязательных требований:
+{actions_typst}
+#par(justify: true)[#text(size: 9pt)[(приводится описание, включая адрес (место) (при наличии), действий (бездействия), организации, ее должностных лиц и (или) работников, индивидуального предпринимателя и (или) его работников, которые могут привести/приводят к нарушениям обязательных требований)]]
 
-{norms_typst} \\
-#text(size: 8.5pt)[(указываются обязательные требования, нормативные правовые акты, включая их структурные единицы)]
+#v(0.12cm)
+3\\. Указанные действия (бездействие) могут привести/приводят к нарушениям следующих обязательных требований:
 
-4. В соответствии с частью 1 статьи 49 Федерального закона от 31 июля 2020 г. № 248-ФЗ «О государственном контроле (надзоре) и муниципальном контроле в Российской Федерации»
+{norms_typst}
+#par(justify: true)[#text(size: 9pt)[(указываются обязательные требования, нормативные правовые акты, включая их структурные единицы, предусматривающие указанные требования)]]
+
+#v(0.12cm)
+4\\. В соответствии с частью 1 статьи 49 Федерального закона от 31 июля 2020 г. № 248-ФЗ «О государственном контроле (надзоре) и муниципальном контроле в Российской Федерации»
 
 #align(center)[
   *ОБЪЯВЛЯЮ ПРЕДОСТЕРЕЖЕНИЕ* \\
@@ -2005,40 +2256,41 @@ def render_warning_pdf(session: Session, case_id: int) -> bytes:
   *и предлагаю:*
 ]
 
-{measures_typst} \\
-#text(size: 8.5pt)[(указываются меры, которые необходимо принять контролируемому лицу для обеспечения соблюдения обязательных требований)]
+{measures_typst}
+#par(justify: true)[#text(size: 9pt)[(указываются меры, которые необходимо принять контролируемому лицу для обеспечения соблюдения обязательных требований, а также при необходимости сроки их принятия (не может быть указано требование о предоставлении контролируемым лицом сведений и документов))]]
 
-5. Вы в праве подать возражение на данное предостережение в порядке установленном #underline[п. 3.4 раздела 3 Положения о региональном государственном контроле (надзоре) на автомобильном транспорте, городском наземном электрическом транспорте и в дорожном хозяйстве, утвержденного постановлением Правительства Красноярского края от 21.12.2021 № 911-П] #text(size: 8.5pt)[(указывается положение о виде контроля, которым установлен порядок подачи и рассмотрения возражения в отношении предостережения)].
+#v(0.12cm)
+5\\. Вы в праве подать возражение на данное предостережение в порядке установленном #underline[п. 3.4 раздела 3 Положения о региональном государственном контроле (надзоре) на автомобильном транспорте, городском наземном электрическом транспорте и в дорожном хозяйстве, утвержденного постановлением Правительства Красноярского края от 21.12.2021 № 911-П]
+#par(justify: true)[#text(size: 9pt)[(указывается положение о виде контроля, которым установлен порядок подачи и рассмотрения возражения в отношении предостережения)]]
 
-#v(0.45cm)
+#v(0.35cm)
 #table(
-  columns: (1fr, 4.2cm),
+  columns: (1fr, 4.4cm),
   stroke: none,
-  inset: 3pt,
+  inset: 2pt,
   [
-    #underline[{_typst_escape(run.approver_title)}] \\
-    #text(size: 8.5pt)[(должность лица, уполномоченного на объявление предостережения)]
+    #underline[{_typst_escape(run.approver_title)} {_typst_escape(run.approver_name)}] \\
+    #text(size: 8.5pt)[(должность, фамилия, имя, отчество (при наличии) министра (заместителя министра) транспорта Красноярского края, уполномоченного в соответствии с положением о региональном государственном контроле (надзоре) на принятие решений об объявлении предостережения)]
   ],
   [
-    #align(center)[
-      #underline[{_typst_escape(run.approver_name)}] \\
-      #text(size: 8.5pt)[(фамилия, инициалы)]
-    ]
-  ],
-  [
-    #v(0.35cm)
-    #text(size: 9pt)[Исполнитель: {_typst_escape(run.inspector_name)}]
-  ],
-  [
-    #v(0.35cm)
+    #v(0.85cm)
     #align(center)[
       #line(length: 100%, stroke: 0.5pt)
       #text(size: 8.5pt)[(подпись)]
     ]
-  ]
+  ],
+  table.cell(colspan: 2)[
+    #v(0.25cm)
+    #underline[{_typst_escape(run.inspector_name)}, {_typst_escape(run.inspector_title)}] \\
+    #text(size: 8.5pt)[(фамилия, имя, отчество (при наличии) и должность должностного лица, непосредственно подготовившего проект решения, контактный телефон, электронный адрес (при наличии))]
+  ],
 )
 """
-    return _compile_typst(src)
+
+
+def render_warning_pdf(session: Session, case_id: int) -> bytes:
+    """Компилирует PDF-превью Предостережения 1-в-1 по официальному бланку Минтранса с гербом и рамкой ЕРКНМ."""
+    return _compile_typst(_build_warning_typst_source(session, case_id))
 
 
 def render_analytics_pdf(session: Session, run_id: int) -> bytes:
